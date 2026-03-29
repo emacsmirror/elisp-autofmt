@@ -83,6 +83,13 @@ def is_hash_prefix_special_case(text: str) -> bool:
     )
 
 
+def is_prefix_symbol(text: str) -> bool:
+    '''
+    Return true when ``text`` should be absorbed as a prefix of a following S-expression.
+    '''
+    return (not text.lstrip('#,`\'')) or is_hash_prefix_special_case(text)
+
+
 # ------------------------------------------------------------------------------
 # Formatting Utilities
 
@@ -1523,22 +1530,27 @@ class NdSexp(Node):
         Perform final operations after parsing.
         '''
         # Connect: ' (  to '(
-        i = len(self.nodes) - 1
-        while i > 0:
-            node = self.nodes[i]
-            if isinstance(node, NdSexp):
-                node_prev = self.nodes[i - 1]
-                if isinstance(node_prev, NdSymbol):
-                    if (
-                            not node_prev.data.strip('#,`\'') or
-                            # Some macros use `#foo(a(b(c)))` which need to be connected.
-                            is_hash_prefix_special_case(node_prev.data)
-                    ):
-                        del self.nodes[i - 1]
-                        node.prefix = node_prev.data
-                        i -= 1
-            i -= 1
-
+        if len(self.nodes) > 1:
+            has_merge_prefix = False
+            # The first check compares with its parent, but it's a NOOP.
+            # As we need the types to be different anyway.
+            node_prev = self
+            for node in self.nodes:
+                if isinstance(node, NdSexp):
+                    if isinstance(node_prev, NdSymbol):
+                        # Some macros use `#foo(a(b(c)))` which need to be connected.
+                        if is_prefix_symbol(node_prev.data):
+                            node.prefix = node_prev.data
+                            # Mark for removal.
+                            node_prev.data = ''
+                            has_merge_prefix = True
+                node_prev = node
+            if has_merge_prefix:
+                self.nodes = [
+                    node for node in self.nodes
+                    # Check if this is marked for removal.
+                    if not (isinstance(node, NdSymbol) and (node.data == ''))
+                ]
         self.nodes_only_code: list[Node] = [
             node for node in self.nodes
             if isinstance(node, NODE_CODE_TYPES)
