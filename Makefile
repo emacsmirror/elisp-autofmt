@@ -21,10 +21,28 @@ check_pylint: FORCE
 check_flake8: FORCE
 	flake8 elisp-autofmt.py elisp-autofmt-cmd.py --max-line-length=120
 
+format: FORCE  # Run autopep8 on the Python source.
+	autopep8 --in-place elisp-autofmt.py elisp-autofmt-cmd.py
+
 check_ruff: FORCE
 	ruff check elisp-autofmt.py elisp-autofmt-cmd.py
 
 check_vulture: FORCE
 	vulture elisp-autofmt.py elisp-autofmt-cmd.py
+
+help: FORCE  # Print available targets and variables.
+	@echo "Targets:"
+	@echo "  test            Run the test suite."
+	@echo "  overrides       Generate JSON from Python source."
+	@echo "  check_mypy      Run mypy strict type checking."
+	@echo "  check_pylint    Run pylint."
+	@echo "  check_flake8    Run flake8."
+	@echo "  check_ruff      Run ruff."
+	@echo "  format          Run autopep8 formatting."
+	@echo "  check_vulture   Run vulture (unused code detection)."
+	@echo "  help            Print this help."
+	@echo ""
+	@echo "Variables:"
+	@echo "  PYTHON           Python interpreter (default: python)."
 
 FORCE:
