@@ -770,6 +770,95 @@ class FmtDefs:
         'fn_arity',
     )
 
+    @staticmethod
+    def _warn_json(filepath: str, context: str, msg: str) -> None:
+        sys.stderr.write('JSON definition: {:s}: {:s} in {!r}!\n'.format(context, msg, filepath))
+
+    @staticmethod
+    def _validate_condition(condition: Any, filepath: str, context: str) -> None:
+        if not isinstance(condition, list) or not condition:
+            FmtDefs._warn_json(filepath, context, 'condition must be a non-empty list, got {!r}'.format(condition))
+            return
+        op = condition[0]
+        if op == 'not':
+            if len(condition) != 2:
+                FmtDefs._warn_json(filepath, context, '"not" takes exactly 1 argument, got {:d}'.format(
+                    len(condition) - 1,
+                ))
+                return
+            FmtDefs._validate_condition(condition[1], filepath, context)
+        elif op in ('and', 'or'):
+            if len(condition) < 2:
+                FmtDefs._warn_json(filepath, context, '{!r} requires at least 1 argument'.format(op))
+                return
+            for sub in condition[1:]:
+                FmtDefs._validate_condition(sub, filepath, context)
+        elif op in ('==', '!=', '>=', '>', '<=', '<'):
+            if len(condition) != 3:
+                FmtDefs._warn_json(filepath, context, '{!r} takes exactly 2 arguments, got {:d}'.format(
+                    op, len(condition) - 1,
+                ))
+                return
+            if condition[1] not in ('children_count', 'bracket_type'):
+                FmtDefs._warn_json(filepath, context, 'unknown condition property {!r}'.format(condition[1]))
+        else:
+            FmtDefs._warn_json(filepath, context, 'unknown condition operator {!r}'.format(op))
+
+    @staticmethod
+    def _validate_props(props: Any, filepath: str, context: str) -> None:
+        if not isinstance(props, dict):
+            FmtDefs._warn_json(filepath, context, 'expected a dict, got {!r}'.format(type(props).__name__))
+            return
+        valid = {'if', 'newline', 'is_data', 'break', 'children'}
+        for key in props:
+            if key not in valid:
+                FmtDefs._warn_json(filepath, context, 'unexpected property {!r}'.format(key))
+        if 'if' in props:
+            FmtDefs._validate_condition(props['if'], filepath, context)
+        if 'children' in props:
+            FmtDefs._validate_args_list(props['children'], filepath, context + ' children')
+
+    @staticmethod
+    def _validate_args_list(args_list: Any, filepath: str, context: str) -> None:
+        if not isinstance(args_list, list):
+            FmtDefs._warn_json(filepath, context, 'expected a list, got {!r}'.format(type(args_list).__name__))
+            return
+        for entry in args_list:
+            if not isinstance(entry, list) or len(entry) != 2:
+                FmtDefs._warn_json(filepath, context, 'args entry must be a 2-element list, got {!r}'.format(entry))
+                continue
+            _range, props = entry
+            FmtDefs._validate_props(props, filepath, context)
+
+    @staticmethod
+    def _validate_hints(hints: Any, filepath: str, context: str) -> None:
+        if not isinstance(hints, dict):
+            FmtDefs._warn_json(filepath, context, 'expected a dict, got {!r}'.format(type(hints).__name__))
+            return
+        valid = {'indent', 'break', 'break_point', 'doc-string', 'group', 'args', 'args_native', 'is_data'}
+        for key in hints:
+            if key not in valid:
+                FmtDefs._warn_json(filepath, context, 'unexpected hint {!r}'.format(key))
+        for args_key in ('args', 'args_native'):
+            if args_key in hints:
+                FmtDefs._validate_args_list(hints[args_key], filepath, context)
+
+    @staticmethod
+    def _validate_func_entry(key: str, val: Any, filepath: str) -> None:
+        if isinstance(val, str):
+            return  # Alias, validated separately during resolution.
+        context = 'function {!r}'.format(key)
+        if not isinstance(val, list):
+            FmtDefs._warn_json(filepath, context, 'expected a list or string, got {!r}'.format(type(val).__name__))
+            return
+        if len(val) != 4:
+            FmtDefs._warn_json(filepath, context, 'expected 4 elements, got {:d}'.format(len(val)))
+            return
+        symbol_type = val[0]
+        if symbol_type not in ('func', 'macro', 'special'):
+            FmtDefs._warn_json(filepath, context, 'unknown type {!r}'.format(symbol_type))
+        FmtDefs._validate_hints(val[3], filepath, context)
+
     def __init__(
             self,
             *,
@@ -805,18 +894,22 @@ class FmtDefs:
                     sys.stderr.write('JSON definition: error ({:s}) parsing {!r}!\n'.format(str(ex), filepath))
                     continue
 
+                for key in fh_as_json:
+                    if key != 'functions':
+                        FmtDefs._warn_json(filepath, 'top-level', 'unexpected key {!r}'.format(key))
+
                 functions_from_json = fh_as_json.get('functions')
                 if functions_from_json is None:
                     continue
 
                 if type(functions_from_json) is not dict:
-                    sys.stderr.write(
-                        'JSON definition: "functions" entry is a {!r}, expected a dict in {!r}!\n'.format(
-                            type(functions_from_json).__name__,
-                            filepath,
-                        )
-                    )
+                    FmtDefs._warn_json(filepath, 'top-level', '"functions" must be a dict, got {!r}'.format(
+                        type(functions_from_json).__name__,
+                    ))
                     continue
+
+                for key, val in functions_from_json.items():
+                    FmtDefs._validate_func_entry(key, val, filepath)
 
                 self.fn_arity.update(functions_from_json)
 
