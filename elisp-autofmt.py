@@ -1630,6 +1630,10 @@ class NdSexp(Node):
             test_node_terminate: Node | None,
             calc_score: bool,
     ) -> int:
+        '''
+        Us ``calc_score`` to select between calculating the score or a binary check.
+        Where 1 exceeds the width and 0 doesn't.
+        '''
         if calc_score:
             return self.fmt_check_exceeds_column_max_and_score(
                 cfg,
