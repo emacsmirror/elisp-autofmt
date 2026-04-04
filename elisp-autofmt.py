@@ -147,7 +147,7 @@ def apply_relaxed_wrap(node_parent: NdSexp, style: FmtStyle) -> None:
         assert isinstance(group_beg, int)
         assert isinstance(group_len, int)
 
-        nodes_iter = node_parent.nodes_only_code[group_beg + 1:]
+        nodes_iter = node_parent.nodes_only_code[group_beg:]
     else:
         nodes_iter = node_parent.nodes_only_code[node_parent.index_wrap_hint:]
 
@@ -163,11 +163,14 @@ def apply_relaxed_wrap(node_parent: NdSexp, style: FmtStyle) -> None:
     # Finish building 'nodes_with_trailing_comment_or_newline'.
 
     if hint_group is not None:
-        group_len = hint_group[1]
+        # For data lists, the first group stays on the opening line.
+        wrap_skip = (node_parent.index_wrap_hint - group_beg) if node_parent.hints.get('is_data') else 0
         for i, node in enumerate(nodes_iter):
             ok = True
 
             if (i % group_len) != 0:
+                ok = False
+            if i < wrap_skip:
                 ok = False
 
             if ok:
@@ -235,6 +238,49 @@ def apply_relaxed_wrap_when_multiple_args(node_parent: NdSexp, style: FmtStyle) 
     '''
     if len(node_parent.nodes_only_code) - node_parent.index_wrap_hint > 1:
         apply_relaxed_wrap(node_parent, style)
+
+
+def _sexp_node_to_python(node: Node) -> object:
+    '''
+    Convert an AST node to a Python value for use as formatting hints.
+
+    - ``NdSymbol``: numbers become int, ``t`` becomes True, ``nil`` becomes None,
+      keywords (``:``) become string keys, other symbols become strings.
+    - ``NdString``: becomes a Python string.
+    - ``NdSexp`` starting with a keyword: becomes a dict (plist).
+    - ``NdSexp`` otherwise: becomes a list.
+    '''
+    if isinstance(node, NdSymbol):
+        data = node.data
+        if data == 't':
+            return True
+        if data == 'nil':
+            return None
+        if data.removeprefix('-').isdigit():
+            return int(data)
+        return data
+    if isinstance(node, NdString):
+        return node.data
+    if isinstance(node, NdSexp):
+        children = node.nodes_only_code
+        if not children:
+            return []
+        # Plist: first child is a keyword symbol.
+        if isinstance(children[0], NdSymbol) and children[0].data.startswith(':'):
+            result: dict[str, object] = {}
+            i = 0
+            while i < len(children) - 1:
+                node_key = children[i]
+                if not isinstance(node_key, NdSymbol):
+                    break
+                key = node_key.data[1:].replace('-', '_')
+                val = _sexp_node_to_python(children[i + 1])
+                result[key] = val
+                i += 2
+            return result
+        # Otherwise a list.
+        return [_sexp_node_to_python(child) for child in children]
+    return None
 
 
 def parse_local_defs(defs: FmtDefs, node_parent: NdSexp) -> None:
@@ -333,6 +379,25 @@ def parse_local_defs(defs: FmtDefs, node_parent: NdSexp) -> None:
                                                     if isinstance(node_val, NdSymbol):
                                                         val = node_val.data
                                                         hints[key] = int(val) if val.isdigit() else val
+                                                elif key == 'elisp-autofmt':
+                                                    if isinstance(node_val, NdSexp):
+                                                        fmt_hints = _sexp_node_to_python(node_val)
+                                                        if isinstance(fmt_hints, dict):
+                                                            if hints is None:
+                                                                hints = fmt_hints
+                                                            else:
+                                                                hints.update(fmt_hints)
+
+                    # Merge with existing hints from JSON overrides (if any),
+                    # so inline `declare' adds to rather than replaces JSON rules.
+                    fn_data_existing = defs.fn_arity.get(symbol)
+                    if fn_data_existing is not None and fn_data_existing[3] is not None:
+                        if hints is None:
+                            hints = dict(fn_data_existing[3])
+                        else:
+                            merged = dict(fn_data_existing[3])
+                            merged.update(hints)
+                            hints = merged
 
                     defs.fn_arity[symbol] = FnArity(
                         symbol_type=symbol_type,
@@ -560,6 +625,16 @@ def _apply_hint_props(
         if props.get('is_data'):
             node.hints['is_data'] = True
 
+        if (group_val := props.get('group')) is not None:
+            assert isinstance(group_val, list) and len(group_val) == 2
+            group_beg, group_len = group_val
+            assert isinstance(group_beg, int)
+            assert isinstance(group_len, int)
+            if len(node.nodes_only_code) > group_beg + group_len:
+                node.hints['group'] = group_val
+                node.hints['break_point'] = 'overflow'
+                node.index_wrap_hint = group_beg + group_len
+
         if (break_val := props.get('break')) is not None:
             if break_val == 'always':
                 apply_relaxed_wrap(node, cfg.style)
@@ -611,7 +686,6 @@ def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp) -> None:
             wrap_locked = True
         elif isinstance(node := node_parent.nodes_only_code[0], NdSymbol):
             data_strip = node.data.rstrip('-*')
-            node_parent.index_wrap_hint = 1
             # First lookup built-in definitions, if they exist.
             if node_parent.hints.get('is_data'):
                 pass
@@ -671,8 +745,8 @@ def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp) -> None:
                         group_beg, group_len = hint_group
                         assert isinstance(group_beg, int)
                         assert isinstance(group_len, int)
-                        if len(node_parent.nodes_only_code) > group_beg + group_len + 1:
-                            node_parent.index_wrap_hint = group_beg + group_len + 1
+                        if len(node_parent.nodes_only_code) > group_beg + group_len:
+                            node_parent.index_wrap_hint = group_beg + group_len
                         else:
                             # Group not in use.
                             del hints['group']
@@ -701,6 +775,9 @@ def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp) -> None:
                                     '["always", "multi", "to_wrap"]'
                                 ).format(node.data))
             else:
+                # Unknown symbol: treat as a function call, wrapping after
+                # the first element (the function name).
+                node_parent.index_wrap_hint = 1
                 if LOG_MISSING_DEFS is not None:
                     with open(LOG_MISSING_DEFS, 'a', encoding='utf-8') as fh:
                         fh.write('Missing: {:s}\n'.format(node.data))
@@ -816,7 +893,7 @@ class FmtDefs:
         if not isinstance(props, dict):
             FmtDefs._warn_json(filepath, context, 'expected a dict, got {!r}'.format(type(props).__name__))
             return
-        valid = {'if', 'newline', 'is_data', 'break', 'children'}
+        valid = {'if', 'newline', 'is_data', 'break', 'children', 'group'}
         for key in props:
             if key not in valid:
                 FmtDefs._warn_json(filepath, context, 'unexpected property {!r}'.format(key))
@@ -1336,8 +1413,11 @@ class NdSexp(Node):
                     if self.nodes_only_code[1].force_newline is False:
                         # Add 1 for the space for the trailing space.
                         # Values may be overwritten below.
-                        level_next_first = level_next_pre = level_next_base + len(self.nodes_only_code[0].data) + 2
-                        node_code_index_pre_newline = 1
+                        #
+                        # Grouped data lists use simple indent, not alignment to the first value.
+                        if not (self.hints.get('is_data') and self.hints.get('group') is not None):
+                            level_next_first = level_next_pre = level_next_base + len(self.nodes_only_code[0].data) + 2
+                            node_code_index_pre_newline = 1
 
             if indent is not None:
                 if isinstance(self.nodes_only_code[0], NdSymbol):
@@ -2007,7 +2087,17 @@ def fmt_solver_fill_column_wrap_each_argument(
         #   (argument
         #     "Long string that does not fit")
         #
+        hint_group = node_parent.hints.get('group')
+        if hint_group is not None:
+            group_beg, group_len = hint_group
         while i != 0:
+            # When grouping, only wrap at group boundaries.
+            if hint_group is not None:
+                idx = i - group_beg
+                if idx >= 0 and (idx % group_len) != 0:
+                    i -= 1
+                    continue
+
             node = node_parent.nodes_only_code[i]
             if not node.force_newline:
                 node.force_newline = True

@@ -232,7 +232,7 @@ DATA = {
         "save-restriction": "save-excursion",
         "save-window-excursion": "save-excursion",
 
-        "setq": ["func", 2, "many", {"break": "multi", "break_point": "overflow", "group": [0, 2]}],
+        "setq": ["func", 2, "many", {"break": "multi", "break_point": "overflow", "group": [1, 2]}],
         "fset": "setq",
         "setf": "setq",
         "setopt": "setq",

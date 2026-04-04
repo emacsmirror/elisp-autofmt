@@ -362,6 +362,83 @@ class CompareFormatNative(ELispAutoFormat):
             style='native',
         )
 
+    def test_defun_with_paired_args(self) -> None:
+        self.compare(
+            code_format=(
+                "(defmacro with-plist-args (&rest args)\n"
+                "  \"Example.\"\n"
+                "  (declare\n"
+                "    (indent 1)\n"
+                "    (elisp-autofmt\n"
+                "      (:break \"always\"\n"
+                "       :args (((0) (:is-data t :group (0 2)))))))\n"
+                "  args)\n"
+                "(defun recomplete-with-callback (fn-symbol)\n"
+                "  \"Example.\"\n"
+                "  (with-plist-args\n"
+                "   (id\n"
+                "    fn-symbol\n"
+                "    bind-count exec-count\n"
+                "    bind-cache fn-cache\n"
+                "    bind-result result\n"
+                "    command-break-p #'recomplete--command-break-p)\n"
+                "   (message \"test\")))\n"
+            ),
+            code_expect=(
+                "(defmacro with-plist-args (&rest args)\n"
+                "  \"Example.\"\n"
+                "  (declare\n"
+                "   (indent 1)\n"
+                "   (elisp-autofmt (:break \"always\" :args (((0) (:is-data t :group (0 2)))))))\n"
+                "  args)\n"
+                "(defun recomplete-with-callback (fn-symbol)\n"
+                "  \"Example.\"\n"
+                "  (with-plist-args\n"
+                "      (id fn-symbol\n"
+                "       bind-count exec-count\n"
+                "       bind-cache fn-cache\n"
+                "       bind-result result\n"
+                "       command-break-p #'recomplete--command-break-p)\n"
+                "    (message \"test\")))\n"
+            ),
+            style='native',
+        )
+
+    def test_defun_with_paired_args_no_wrap(self) -> None:
+        self.compare(
+            code_format=(
+                "(defmacro with-plist-args (&rest args)\n"
+                "  \"Example.\"\n"
+                "  (declare\n"
+                "    (indent 1)\n"
+                "    (elisp-autofmt\n"
+                "      (:break \"always\"\n"
+                "       :args (((0) (:is-data t :group (0 2)))))))\n"
+                "  args)\n"
+                "(defun recomplete-with-callback (fn-symbol)\n"
+                "  \"Example.\"\n"
+                "  (with-plist-args\n"
+                "   (id\n"
+                "    fn-symbol\n"
+                "    bind-count exec-count)\n"
+                "   (message \"test\")))\n"
+            ),
+            code_expect=(
+                "(defmacro with-plist-args (&rest args)\n"
+                "  \"Example.\"\n"
+                "  (declare\n"
+                "   (indent 1)\n"
+                "   (elisp-autofmt (:break \"always\" :args (((0) (:is-data t :group (0 2)))))))\n"
+                "  args)\n"
+                "(defun recomplete-with-callback (fn-symbol)\n"
+                "  \"Example.\"\n"
+                "  (with-plist-args\n"
+                "      (id fn-symbol bind-count exec-count)\n"
+                "    (message \"test\")))\n"
+            ),
+            style='native',
+        )
+
     def test_and_multiline(self) -> None:
         self.compare(
             code_format="(and a b c d e f g)\n",
@@ -377,6 +454,102 @@ class CompareFormatNative(ELispAutoFormat):
             fill_column=14,
             style='native',
         )
+
+
+class CompareDeclareWithJSON(unittest.TestCase):
+    """Validate that (declare (elisp-autofmt ...)) round-trips to the same hints as JSON."""
+
+    @staticmethod
+    def _python_to_sexp(obj: object) -> str:
+        """Convert a Python value to an Elisp S-expression string."""
+        if obj is True:
+            return 't'
+        if obj is None or obj is False:
+            return 'nil'
+        if isinstance(obj, int):
+            return str(obj)
+        if isinstance(obj, str):
+            return '"{:s}"'.format(obj)
+        if isinstance(obj, dict):
+            parts = []
+            for key, val in obj.items():
+                elisp_key = ':' + key.replace('_', '-')
+                parts.append(elisp_key)
+                parts.append(CompareDeclareWithJSON._python_to_sexp(val))
+            return '(' + ' '.join(parts) + ')'
+        if isinstance(obj, list):
+            return '(' + ' '.join(CompareDeclareWithJSON._python_to_sexp(item) for item in obj) + ')'
+        raise ValueError('unsupported type: {!r}'.format(type(obj)))
+
+    def test_overrides_roundtrip(self) -> None:
+        """For each JSON override with hints, build an elisp declare form,
+        parse it back, and verify the hints match."""
+        import importlib.util
+        import json
+        import io
+
+        spec = importlib.util.spec_from_file_location('elisp_autofmt', os.path.join(BASE_DIR, 'elisp-autofmt.py'))
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        json_path = os.path.join(BASE_DIR, 'elisp-autofmt.overrides.json')
+        with open(json_path, 'r', encoding='utf-8') as fh:
+            overrides = json.load(fh)['functions']
+
+        # Hints that are handled by standard declare (indent, doc-string),
+        # not by elisp-autofmt declare. Skip these for the round-trip.
+        standard_keys = {'indent', 'doc-string'}
+
+        for name, entry in overrides.items():
+            # Skip aliases (string references).
+            if isinstance(entry, str):
+                continue
+
+            symbol_type, nargs_min, nargs_max, hints = entry
+            if not hints:
+                continue
+
+            # Extract only non-standard hints for the elisp-autofmt declare.
+            fmt_hints = {k: v for k, v in hints.items() if k not in standard_keys}
+            if not fmt_hints:
+                continue
+
+            # Build standard declare properties.
+            declare_parts = []
+            if 'indent' in hints:
+                indent_val = hints['indent']
+                if isinstance(indent_val, int):
+                    declare_parts.append('(indent {:d})'.format(indent_val))
+                else:
+                    declare_parts.append('(indent {:s})'.format(indent_val))
+            if 'doc-string' in hints:
+                declare_parts.append('(doc-string {:d})'.format(hints['doc-string']))
+
+            # Build elisp-autofmt declare.
+            sexp_str = self._python_to_sexp(fmt_hints)
+            declare_parts.append('(elisp-autofmt {:s})'.format(sexp_str))
+
+            # Build a minimal defmacro.
+            elisp = '(defmacro {name:s} (&rest args) "X." (declare {decl:s}) args)\n'.format(
+                name=name,
+                decl=' '.join(declare_parts),
+            )
+
+            # Parse and extract hints.
+            _, root = mod.parse_file(io.StringIO(elisp))
+            defs = mod.FmtDefs(fn_arity={})
+            mod.parse_local_defs(defs, root)
+
+            self.assertIn(name, defs.fn_arity, 'Failed to parse {:s}'.format(name))
+            _, _, _, parsed_hints = defs.fn_arity[name]
+
+            self.assertEqual(
+                parsed_hints, hints,
+                'Hints mismatch for {:s}.\nElISP: {:s}\nParsed: {!r}\nExpected: {!r}'.format(
+                    name, elisp, parsed_hints, hints,
+                ),
+            )
 
 
 if __name__ == '__main__':
