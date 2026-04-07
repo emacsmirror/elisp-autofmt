@@ -1541,23 +1541,34 @@ class NdSexp(Node):
         '''
         Ensure some kinds of expressions are wrapped onto new files.
         '''
-        # Ensure There is never trailing non-wrapped S-expressions: e.g:
+        # A multi-line S-expression must always wrap onto the next line. e.g:
         #
         #    (a b c d (e
         #              f
         #              g))
         #
-        # This is only permissible for the first or second arguments, e.g:
+        # .. becomes:
+        #
+        #    (a b c d
+        #       (e
+        #        f
+        #        g))
+        #
+        # Function calls exempt the first argument (index 1), since a multi-line
+        # first argument on the same line as the function name produces the
+        # canonical:
         #
         #    (a (e
         #        f
         #        g))
         #
-        # While this could be supported currently it's not and I feel this adds awkward right shift.
+        # Data lists have no function-name exemption, so a multi-line value at
+        # index 1 must also wrap.
         # `assert cfg.use_native` # If we have `cfg`.
+        i_min = 1 if self.hints.get('is_data') else 2
         changed = False
         for i, node in enumerate(self.nodes_only_code):
-            if i > 1 and isinstance(node, NdSexp) and not node.force_newline and node.is_multiline():
+            if i >= i_min and isinstance(node, NdSexp) and not node.force_newline and node.is_multiline():
                 node.force_newline = True
                 changed = True
                 # if not self.force_newline:
@@ -1568,9 +1579,10 @@ class NdSexp(Node):
         '''
         Run ``flush_newlines_from_nodes_for_native`` recursively.
         '''
+        i_min = 1 if self.hints.get('is_data') else 2
         changed = False
         for i, node in enumerate(self.nodes_only_code):
-            if i > 1 and isinstance(node, NdSexp) and not node.force_newline and node.is_multiline():
+            if i >= i_min and isinstance(node, NdSexp) and not node.force_newline and node.is_multiline():
                 node.force_newline = True
                 changed = True
                 # if not self.force_newline:
