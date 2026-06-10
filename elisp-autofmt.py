@@ -466,7 +466,9 @@ def apply_rules_from_comments(node_parent: NdSexp) -> None:
                 if ok:
                     # After format either: `:` or `-next-line:` are expected.
                     autofmt_text_index += len(autofmt_text)
-                    if comment[autofmt_text_index] == ':':
+                    if autofmt_text_index >= len(comment):
+                        ok = False
+                    elif comment[autofmt_text_index] == ':':
                         autofmt_text_index += 1
                         do_next_line = False
                     elif comment[autofmt_text_index:autofmt_text_index + len(autofmt_text_next)] == autofmt_text_next:

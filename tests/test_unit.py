@@ -3,6 +3,7 @@
 
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 import shutil
@@ -454,6 +455,30 @@ class CompareFormatNative(ELispAutoFormat):
             fill_column=14,
             style='native',
         )
+
+
+class CompareStdinStdout(unittest.TestCase):
+    """Regression tests that drive ``elisp-autofmt.py`` directly via ``--stdin --stdout``."""
+
+    @staticmethod
+    def _run(code: str) -> tuple[str, str, int]:
+        cmd = (
+            sys.executable,
+            os.path.join(BASE_DIR, 'elisp-autofmt.py'),
+            '--stdin',
+            '--stdout',
+        )
+        proc = subprocess.run(cmd, input=code, capture_output=True, text=True)
+        return proc.stdout, proc.stderr, proc.returncode
+
+    def test_comment_ending_in_format(self) -> None:
+        """A comment ending exactly with the word ``format`` must not be mistaken
+        for a ``format:`` / ``format-next-line:`` directive, and must not crash
+        with an ``IndexError`` indexing past the end of the comment."""
+        stdout, stderr, returncode = self._run(';; format\n(a b)\n')
+        self.assertEqual(stderr, '')
+        self.assertEqual(returncode, 0)
+        self.assertEqual(stdout, ';; format\n(a b)\n')
 
 
 class CompareDeclareWithJSON(unittest.TestCase):
