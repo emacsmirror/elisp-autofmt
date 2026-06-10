@@ -461,10 +461,11 @@ class CompareStdinStdout(unittest.TestCase):
     """Regression tests that drive ``elisp-autofmt.py`` directly via ``--stdin --stdout``."""
 
     @staticmethod
-    def _run(code: str) -> tuple[str, str, int]:
+    def _run(code: str, *extra_args: str) -> tuple[str, str, int]:
         cmd = (
             sys.executable,
             os.path.join(BASE_DIR, 'elisp-autofmt.py'),
+            *extra_args,
             '--stdin',
             '--stdout',
         )
@@ -479,6 +480,19 @@ class CompareStdinStdout(unittest.TestCase):
         self.assertEqual(stderr, '')
         self.assertEqual(returncode, 0)
         self.assertEqual(stdout, ';; format\n(a b)\n')
+
+    def test_int_flags_require_value(self) -> None:
+        """Int-valued flags must reject a bare flag cleanly. When declared
+        ``nargs='?'`` without a ``const``, passing the flag with no value yielded
+        ``None`` and later crashed with a ``TypeError`` (``--exit-code`` instead
+        silently became ``sys.exit(None)``, i.e. exit 0). A value is now required,
+        so argparse errors with exit code 2 rather than crashing or silently
+        succeeding."""
+        for flag in ('--fmt-fill-column', '--fmt-empty-lines', '--parallel-jobs', '--exit-code'):
+            stdout, stderr, returncode = self._run('(a b)\n', flag)
+            self.assertEqual(returncode, 2, 'flag {:s} did not error cleanly'.format(flag))
+            self.assertIn('expected one argument', stderr)
+            self.assertEqual(stdout, '')
 
 
 class CompareDeclareWithJSON(unittest.TestCase):
