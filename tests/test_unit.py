@@ -494,6 +494,40 @@ class CompareStdinStdout(unittest.TestCase):
             self.assertIn('expected one argument', stderr)
             self.assertEqual(stdout, '')
 
+    def test_diff_range_last_char(self) -> None:
+        """With --use-diff-range, a change confined to the final character (here a
+        trailing space replaced by a newline) must be reported as a diff range,
+        not as "no change" (``(-1 . -1)``). The replacement range ``(3 . 5)``
+        covers the source's trailing ``) `` which becomes ``)\\n``."""
+        stdout, stderr, returncode = self._run('(a) ', '--use-diff-range')
+        self.assertEqual(stderr, '')
+        self.assertEqual(returncode, 0)
+        self.assertEqual(stdout, '(3 . 5)\n)\n')
+
+
+class DiffRangeCalc(unittest.TestCase):
+    """Direct tests for ``diff_range_calc`` (the range used by ``--use-diff-range``)."""
+
+    def test_diff_range_calc(self) -> None:
+        """Equal-length inputs whose only difference is the final character must be
+        reported as a diff range, not as identical (``('', -1, -1)``). The
+        prefix-scan loop ends on the last index both when it completes and when it
+        breaks there, so the "complete match" test must key off an explicit
+        mismatch flag. Genuine no-change and length-changing edits still behave."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('elisp_autofmt', os.path.join(BASE_DIR, 'elisp-autofmt.py'))
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Difference confined to the final index (the regressed case).
+        self.assertNotEqual(mod.diff_range_calc('ab', 'ac'), ('', -1, -1))
+        # Genuinely identical buffers are still reported as "no change".
+        self.assertEqual(mod.diff_range_calc('abc', 'abc'), ('', -1, -1))
+        # Length-changing edits are unaffected.
+        self.assertNotEqual(mod.diff_range_calc('abc', 'abcd'), ('', -1, -1))
+        self.assertNotEqual(mod.diff_range_calc('abcd', 'abc'), ('', -1, -1))
+
 
 class CompareDeclareWithJSON(unittest.TestCase):
     """Validate that (declare (elisp-autofmt ...)) round-trips to the same hints as JSON."""

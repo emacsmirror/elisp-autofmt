@@ -2988,12 +2988,16 @@ def diff_range_calc(data_src: str, data_dst: str) -> tuple[str, int, int]:
     if not data_dst:
         return data_dst, 0, 0
     i = 0
+    found_mismatch = False
     for i in range(data_len_min):
         if data_src[i] != data_dst[i]:
+            found_mismatch = True
             break
 
     # The buffers are a complete match.
-    if i + 1 == data_len_min and len(data_src) == len(data_dst):
+    # NOTE: test ``found_mismatch`` (not ``i + 1 == data_len_min``) so a mismatch
+    # at the final index is not confused with the loop running to completion.
+    if (not found_mismatch) and len(data_src) == len(data_dst):
         return '', -1, -1
 
     ofs_beg = max(0, i - 1)
