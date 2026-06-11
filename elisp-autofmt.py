@@ -335,9 +335,15 @@ def parse_local_defs(defs: FmtDefs, node_parent: NdSexp) -> None:
                         if node_arg.data == '&optional':
                             arg_index_min = i
                             arg_index_max = i
-                            # Count remaining arguments and exit.
+                            # Count remaining optional arguments and exit.
+                            # A following `&rest` (and its rest-arg) must not be
+                            # counted; it makes the maximum unbounded ('many').
                             for j in range(i + 1, len(node_args.nodes_only_code)):
-                                if isinstance(node_args.nodes_only_code[j], NdSymbol):
+                                node_arg_optional = node_args.nodes_only_code[j]
+                                if isinstance(node_arg_optional, NdSymbol):
+                                    if node_arg_optional.data == '&rest':
+                                        arg_index_max = 'many'
+                                        break
                                     arg_index_max = j
                             break
 

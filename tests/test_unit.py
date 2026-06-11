@@ -529,6 +529,42 @@ class DiffRangeCalc(unittest.TestCase):
         self.assertNotEqual(mod.diff_range_calc('abcd', 'abc'), ('', -1, -1))
 
 
+class ParseLocalDefs(unittest.TestCase):
+    """Direct tests for ``parse_local_defs`` argument-arity extraction."""
+
+    @staticmethod
+    def _arity(src: str) -> tuple[str, int, object, object]:
+        import importlib.util
+        import io
+        spec = importlib.util.spec_from_file_location('elisp_autofmt', os.path.join(BASE_DIR, 'elisp-autofmt.py'))
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        _, root = mod.parse_file(io.StringIO(src))
+        defs = mod.FmtDefs(fn_arity={})
+        mod.parse_local_defs(defs, root)
+        return defs.fn_arity['my-macro']
+
+    def test_rest_after_optional(self) -> None:
+        """A ``&rest`` following ``&optional`` must still mark the arity maximum as
+        ``'many'``. The inner loop counting optional arguments must stop at
+        ``&rest`` instead of counting it (and the rest-arg) as ordinary optional
+        arguments, which would otherwise yield a finite maximum."""
+        symbol_type, nargs_min, nargs_max, _hints = self._arity(
+            '(defmacro my-macro (a &optional b &rest body) nil)\n')
+        self.assertEqual(symbol_type, 'macro')
+        self.assertEqual(nargs_min, 1)
+        self.assertEqual(nargs_max, 'many')
+
+    def test_rest_only(self) -> None:
+        """A plain ``&rest`` (no preceding ``&optional``) keeps yielding ``'many'``."""
+        _symbol_type, nargs_min, nargs_max, _hints = self._arity(
+            '(defmacro my-macro (a &rest body) nil)\n')
+        self.assertEqual(nargs_min, 1)
+        self.assertEqual(nargs_max, 'many')
+
+
 class CompareDeclareWithJSON(unittest.TestCase):
     """Validate that (declare (elisp-autofmt ...)) round-trips to the same hints as JSON."""
 
