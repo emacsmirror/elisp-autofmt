@@ -505,6 +505,55 @@ class CompareStdinStdout(unittest.TestCase):
         self.assertEqual(stdout, '(3 . 5)\n)\n')
 
 
+class CompareFileInPlace(unittest.TestCase):
+    """Regression tests that format a real file in place. Unlike ``--stdin`` (which
+    uses universal-newline translation), the file path is read with an untranslated
+    newline, so any ``\\r`` reaches the parser."""
+
+    # The platform line-ending elisp-autofmt writes (see ``format_file``).
+    _NL = b'\r\n' if os.name == 'nt' else b'\n'
+
+    @staticmethod
+    def _format_file(content: bytes) -> tuple[bytes, str, int]:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            filepath = os.path.join(temp_dir, 'crlf_test.el')
+            with open(filepath, 'wb') as fh:
+                fh.write(content)
+            cmd = (
+                sys.executable,
+                os.path.join(BASE_DIR, 'elisp-autofmt.py'),
+                '--quiet',
+                filepath,
+            )
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            with open(filepath, 'rb') as fh:
+                return fh.read(), proc.stderr, proc.returncode
+
+    def test_crlf_not_corrupted(self) -> None:
+        """A CRLF file must not gain stray ``\\r`` standalone symbols; line endings
+        outside strings are normalised to the platform newline."""
+        result, stderr, returncode = self._format_file(b'(a b)\r\n(c d)\r\n')
+        self.assertEqual(stderr, '')
+        self.assertEqual(returncode, 0)
+        self.assertEqual(result, b'(a b)' + self._NL + b'(c d)' + self._NL)
+
+    def test_crlf_comment_not_corrupted(self) -> None:
+        """A CRLF comment must not keep a trailing ``\\r`` nor emit a stray symbol."""
+        result, stderr, returncode = self._format_file(b';; hi\r\n(a)\r\n')
+        self.assertEqual(stderr, '')
+        self.assertEqual(returncode, 0)
+        self.assertEqual(result, b';; hi' + self._NL + b'(a)' + self._NL)
+
+    def test_cr_inside_string_preserved(self) -> None:
+        """A literal carriage return inside a string literal must round-trip
+        byte-for-byte (the string-reading loop must not treat ``\\r`` specially),
+        while the CRLF line ending outside the string is normalised."""
+        result, stderr, returncode = self._format_file(b'(foo "bar\rbaz")\r\n')
+        self.assertEqual(stderr, '')
+        self.assertEqual(returncode, 0)
+        self.assertEqual(result, b'(foo "bar\rbaz")' + self._NL)
+
+
 class DiffRangeCalc(unittest.TestCase):
     """Direct tests for ``diff_range_calc`` (the range used by ``--use-diff-range``)."""
 

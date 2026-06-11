@@ -3121,7 +3121,10 @@ def parse_file(fh: TextIO) -> tuple[str, NdSexp]:
                 line_has_contents = True
             case ';':  # Comment.
                 data = StringIO()
-                while (c_peek := fh.read(1)) not in {'', '\n'}:
+                # A trailing ``\r`` (CRLF line-ending) ends the comment too; it is
+                # left in ``c_peek`` and dropped by the whitespace case so it does
+                # not get stored as part of the comment text.
+                while (c_peek := fh.read(1)) not in {'', '\n', '\r'}:
                     c = c_peek
                     c_peek = None
                     data.write(c)
@@ -3136,7 +3139,12 @@ def parse_file(fh: TextIO) -> tuple[str, NdSexp]:
                 if line_has_contents is False:
                     sexp_ctx[sexp_level].nodes.append(NdWs(line))
                 line_has_contents = False
-            case ' ' | '\t':  # White-space (space, tab) - ignored.
+            case ' ' | '\t' | '\r':  # White-space (space, tab, carriage-return) - ignored.
+                # NOTE: ``\r`` is dropped here so CRLF line-endings (read
+                # untranslated, see ``newline=`` in ``format_file``) don't leak
+                # into the output as stray symbols. A ``\r`` *inside* a string
+                # literal is preserved by the string-reading loop, which is
+                # intentionally left untouched.
                 pass
             case _:  # Symbol (any other character).
                 data = StringIO()
@@ -3157,7 +3165,7 @@ def parse_file(fh: TextIO) -> tuple[str, NdSexp]:
                                 '(', ')',
                                 '[', ']',
                                 ';',
-                                ' ', '\t',
+                                ' ', '\t', '\r',
                                 # Lisp doesn't require spaces are between symbols and quotes.
                                 '"',
                         }:
