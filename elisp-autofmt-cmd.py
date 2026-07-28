@@ -13,7 +13,6 @@ import argparse
 import os
 import subprocess
 import sys
-
 from collections.abc import (
     Sequence,
 )
@@ -39,8 +38,8 @@ def colorize_lisp(text: str, error_on_no_color: bool) -> str:
         return text
 
     from pygments import highlight
-    from pygments.lexers import get_lexer_by_name
     from pygments.formatters import Terminal256Formatter
+    from pygments.lexers import get_lexer_by_name
 
     return highlight(
         text,
