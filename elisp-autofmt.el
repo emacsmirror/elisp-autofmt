@@ -999,10 +999,11 @@ if the definitions could not be generated."
      (t
       nil))))
 
-(defun elisp-autofmt--cache-api-ensure-cache-for-emacs (use-external-emacs)
+(defun elisp-autofmt--cache-api-ensure-cache-for-emacs ()
   "Ensure cache exists.
 
-Call an external Emacs when USE-EXTERNAL-EMACS is non-nil.
+An external Emacs generates these, so they describe a default session
+instead of whatever the current one happens to have loaded.
 
 Return the cache name only (no directory) or nil
 if the definitions could not be generated."
@@ -1012,64 +1013,47 @@ if the definitions could not be generated."
     (elisp-autofmt--cache-api-ensure
      filename (elisp-autofmt--cache-api-encode-name filename)
      (lambda (filename-cache-name-full)
-       (cond
-        (use-external-emacs
-         (let ((process-environment
-                (cons
-                 (concat "ELISP_AUTOFMT_OUTPUT=" filename-cache-name-full) process-environment)))
+       (let ((process-environment
+              (cons
+               (concat "ELISP_AUTOFMT_OUTPUT=" filename-cache-name-full) process-environment)))
 
-           (elisp-autofmt--call-checked
-            (list
-             filename
-             ;; Site files can generate warnings, interfering with the batch operation.
-             ;; For example a warning about a header not including lexical-binding
-             ;; will cause the command to fail entirely.
-             "--no-site-file"
-             "--no-site-lisp"
-             "--batch"
-             "-l"
-             elisp-autofmt--this-file
-             "--eval"
-             "(elisp-autofmt--gen-builtin-defs)"))))
-        (t
-         (elisp-autofmt--cache-api-generate-for-builtins filename-cache-name-full)))))))
+         (elisp-autofmt--call-checked
+          (list
+           filename
+           ;; Site files can generate warnings, interfering with the batch operation.
+           ;; For example a warning about a header not including lexical-binding
+           ;; will cause the command to fail entirely.
+           "--no-site-file"
+           "--no-site-lisp"
+           "--batch"
+           "-l"
+           elisp-autofmt--this-file
+           "--eval"
+           "(elisp-autofmt--gen-builtin-defs)")))))))
 
-(defun elisp-autofmt--cache-api-ensure-cache-for-package (package-id skip-require)
+(defun elisp-autofmt--cache-api-ensure-cache-for-package (package-id)
   "Ensure cache for PACKAGE-ID is up to date in CACHE-DIR.
 
-When SKIP-REQUIRE is set, don't require the package.
+The package is never required, so its definitions are only available
+when this Emacs has loaded it.
 
 Return the cache name only (no directory) or nil
-if the package could not be loaded."
+if the definitions could not be generated."
   (declare (important-return-value t))
-  (let ((package-sym (intern package-id)))
+  (let ((filename
+         ;; Signals when the library isn't on the `load-path', a mistyped
+         ;; name in `elisp-autofmt-load-packages-local' for e.g.
+         (condition-case-unless-debug _err
+             (find-library-name package-id)
+           (error
+            (message "elisp-autofmt: unable to find library %s" package-id)
+            nil))))
 
-    (when (cond
-           (skip-require
-            t)
-           ((with-demoted-errors "%S"
-              (require package-sym)
-              t)
-            t)
-           (t
-            (message "elisp-autofmt: unable to load %s" package-id)
-            nil))
-
-      (let ((filename
-             ;; Signals when the library isn't on the `load-path', a mistyped
-             ;; name in `elisp-autofmt-load-packages-local' for e.g.
-             (condition-case-unless-debug _err
-                 (find-library-name package-id)
-               (error
-                (message "elisp-autofmt: unable to find library %s" package-id)
-                nil))))
-
-        (when filename
-          (elisp-autofmt--cache-api-ensure
-           filename (elisp-autofmt--cache-api-encode-name filename)
-           (lambda (filename-cache-name-full)
-             (elisp-autofmt--cache-api-generate-for-package
-              filename-cache-name-full package-id skip-require))))))))
+    (when filename
+      (elisp-autofmt--cache-api-ensure
+       filename (elisp-autofmt--cache-api-encode-name filename)
+       (lambda (filename-cache-name-full)
+         (elisp-autofmt--cache-api-generate-for-package filename-cache-name-full package-id t))))))
 
 (defun elisp-autofmt--cache-api-ensure-cache-for-filepath (filepath)
   "Generate cache for FILEPATH.
@@ -1113,7 +1097,7 @@ nil when the built-in definitions are unavailable."
   ;; Without them indentation which depends on them collapses, so the caller
   ;; skips formatting rather than writing that result back.
   ;; A warning message will have already been displayed.
-  (let ((filename-cache-name-emacs (elisp-autofmt--cache-api-ensure-cache-for-emacs t)))
+  (let ((filename-cache-name-emacs (elisp-autofmt--cache-api-ensure-cache-for-emacs)))
     (when filename-cache-name-emacs
       (let ((cache-files (list filename-cache-name-emacs))
             (package-list-paths (list))
@@ -1139,7 +1123,7 @@ nil when the built-in definitions are unavailable."
         ;; Merge default and any local features into a list.
         (let ((packages-all (delete-dups package-list)))
           (dolist (package-id packages-all)
-            (push (elisp-autofmt--cache-api-ensure-cache-for-package package-id t) cache-files)))
+            (push (elisp-autofmt--cache-api-ensure-cache-for-package package-id) cache-files)))
 
         ;; Ensure external definitions.
         (dolist (var package-list-paths)
