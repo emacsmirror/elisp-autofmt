@@ -645,7 +645,10 @@ Any `stderr' is output a message and is interpreted as failure."
   (declare (important-return-value t))
   (cond
    ((symbolp val)
-    (elisp-autofmt--json-string (symbol-name val)))
+    ;; Use the printed representation, matching the keys. An `indent' naming
+    ;; another symbol is looked up in the same table, so a decoded name here
+    ;; would never resolve. The arity tokens print unchanged.
+    (elisp-autofmt--json-string (prin1-to-string val)))
    (t
     (number-to-string val))))
 
@@ -686,8 +689,8 @@ Any `stderr' is output a message and is interpreted as failure."
   (unless (file-directory-p elisp-autofmt-cache-directory)
     (make-directory elisp-autofmt-cache-directory t)))
 
-(defun elisp-autofmt--cache-api-insert-function-to-file (sym-id sym-name sym-ty arity)
-  "Insert JSON data from SYM-ID, SYM-NAME, SYM-TY and ARITY."
+(defun elisp-autofmt--cache-api-insert-function-to-file (sym-id sym-ty arity)
+  "Insert JSON data from SYM-ID, SYM-TY and ARITY."
   (declare (important-return-value nil))
   ;; `arity' is an argument because built-in functions use different logic.
 
@@ -712,7 +715,11 @@ Any `stderr' is output a message and is interpreted as failure."
           (push (concat "\"doc-string\": " (elisp-autofmt--json-string (symbol-name val)))
                 properties)))))
 
-    (insert (elisp-autofmt--json-string sym-name) ": ")
+    ;; Write the printed representation, not `symbol-name'. Definitions are
+    ;; looked up by the text as it appears in the source, where a name holding
+    ;; a character needing an escape keeps its backslashes, which is the form
+    ;; `--gen-defs' writes when it reads the same definition from a file.
+    (insert (elisp-autofmt--json-string (prin1-to-string sym-id)) ": ")
     (insert
      "["
      (elisp-autofmt--json-string (symbol-name sym-ty))
@@ -756,7 +763,7 @@ When INCLUDE-PRIVATE is nil, exclude functions with \"--\" in their names."
                 ;; Ignore "--" separators as this is a convention for private names.
                 (when (or include-private (null (string-match-p "--" sym-name)))
                   (elisp-autofmt--cache-api-insert-function-to-file
-                   sym-id sym-name sym-ty (func-arity sym-id)))))))))))
+                   sym-id sym-ty (func-arity sym-id)))))))))))
 
 (defun elisp-autofmt--cache-api-generate-for-builtins (filepath)
   "Generate API cache for built-in output at FILEPATH.
@@ -790,7 +797,7 @@ Return t, signaling when FILEPATH cannot be written."
                  (when t
                    ;; (eq file 'C-source)
                    (elisp-autofmt--cache-api-insert-function-to-file
-                    sym-id (symbol-name sym-id) sym-ty
+                    sym-id sym-ty
                     (cond
                      ((subrp sym-fn)
                       (subr-arity sym-fn))
@@ -904,7 +911,16 @@ if the definitions could not be generated."
     (when (or
            ;; Up to date, nothing to generate.
            (and (file-exists-p filename-cache-name-full)
-                (null (elisp-autofmt--cache-api-file-is-older filename-cache-name-full filename)))
+                (null
+                 (elisp-autofmt--cache-api-file-is-older
+                  filename-cache-name-full
+                  filename
+                  ;; The generators themselves: an upgrade can change what
+                  ;; they write (a corrected key encoding for e.g.), which no
+                  ;; source reflects, so an existing cache would keep the old
+                  ;; form until Emacs itself or the source happened to change.
+                  elisp-autofmt--this-file
+                  elisp-autofmt--bin)))
 
            ;; Generating can fail on an unwritable cache directory, a default
            ;; package that fails to load or unexpected `load-history' data,

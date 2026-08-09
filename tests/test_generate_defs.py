@@ -407,6 +407,57 @@ UNWRITABLE_EXPECT = """\
 """
 
 
+class UpgradeInvalidatesCache(unittest.TestCase):
+    """A cache from before the installed elisp-autofmt must regenerate.
+
+    Freshness only compared the cache against its own source, so a fix to
+    what the generators write never reached a cache that already existed -
+    it kept the old form until Emacs itself was upgraded or the cache was
+    deleted by hand.
+    """
+
+    def test_older_cache_regenerates(self) -> None:
+        """A cache dated before ``elisp-autofmt.el`` must be rewritten."""
+        emacs_path = shutil.which(EMACS_BIN)
+        self.assertIsNotNone(emacs_path)
+        assert emacs_path is not None
+        emacs_mtime = os.path.getmtime(os.path.realpath(emacs_path))
+        el_mtime = os.path.getmtime(os.path.join(BASE_DIR, "elisp-autofmt.el"))
+        if emacs_mtime + 2.0 >= el_mtime:
+            # The date below must sit between the two for the old freshness
+            # check (against the Emacs binary alone) to call the cache fresh.
+            self.skipTest('elisp-autofmt.el is not newer than the Emacs binary')
+        old = (emacs_mtime + el_mtime) / 2.0
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            source_path = os.path.join(temp_dir, "main.el")
+            cache_dir = os.path.join(temp_dir, "cache")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(UNWRITABLE_SOURCE)
+
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+            self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+
+            # Pre-date the built-in cache, the state an upgrade finds.
+            for name in os.listdir(cache_dir):
+                os.utime(os.path.join(cache_dir, name), (old, old))
+
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(UNWRITABLE_SOURCE)
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+
+            rewritten = [
+                name for name in os.listdir(cache_dir)
+                if os.path.getmtime(os.path.join(cache_dir, name)) > old + 1.0
+            ]
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertNotEqual(rewritten, [])
+
+
 class CacheDirectoryUnwritable(unittest.TestCase):
     """Formatting must continue when the cache cannot be written.
 
@@ -449,12 +500,20 @@ class CacheDirectoryUnwritable(unittest.TestCase):
 # these the same way elisp does, so they double as the elisp literals below.
 JSON_ESCAPE_CASES = ('plain', 'foo"bar', 'foo\\bar', 'foo\nbar', 'a\tb')
 
+# The same names as they are written in elisp source, which is how the
+# formatter sees them and therefore the key it looks each one up by.
+JSON_ESCAPE_EXPECT = ('plain', 'foo\\"bar', 'foo\\\\bar', 'foo\\\nbar', 'a\\\tb')
+
 
 class JsonStringEscaping(unittest.TestCase):
     """The Emacs side writer must escape names, as ``--gen-defs`` does.
 
     Only backslashes were escaped, so a symbol holding a quote wrote a broken
     string and the whole cache failed to parse when read back.
+
+    The two writers must also agree on the spelling of an escaped name.
+    Definitions are looked up by the text in the source, which is what
+    ``--gen-defs`` writes, so a decoded name here never matched.
     """
 
     def test_names_round_trip(self) -> None:
@@ -477,7 +536,7 @@ class JsonStringEscaping(unittest.TestCase):
                     "(with-temp-buffer"
                     "(dolist (s (list {:s}))"
                     "(elisp-autofmt--cache-api-insert-function-to-file"
-                    " (intern s) s 'func (cons 0 0)))"
+                    " (intern s) 'func (cons 0 0)))"
                     "(delete-region (max (point-min) (- (point) 2)) (max (point-min) (- (point) 1)))"
                     '(princ (concat "{{" (buffer-string) "}}")))'
                 ).format(' '.join(json.dumps(s) for s in JSON_ESCAPE_CASES)),
@@ -486,7 +545,39 @@ class JsonStringEscaping(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertEqual(list(json.loads(proc.stdout)), list(JSON_ESCAPE_CASES))
+        self.assertEqual(list(json.loads(proc.stdout)), list(JSON_ESCAPE_EXPECT))
+
+    def test_indent_reference_matches_key(self) -> None:
+        """An ``indent`` naming another symbol must use that symbol's key.
+
+        The hint is resolved against the same table, so a decoded name here
+        never matches - the same mismatch the keys themselves had.
+        """
+        import json
+
+        name = "weird;name"
+        proc = subprocess.run(
+            (
+                EMACS_BIN,
+                "--batch",
+                "-Q",
+                "-l", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                "--eval", (
+                    "(with-temp-buffer"
+                    "(put 'user 'lisp-indent-function (intern {0:s}))"
+                    "(elisp-autofmt--cache-api-insert-function-to-file 'user 'macro (cons 0 0))"
+                    "(elisp-autofmt--cache-api-insert-function-to-file"
+                    " (intern {0:s}) 'macro (cons 0 0))"
+                    "(delete-region (max (point-min) (- (point) 2)) (max (point-min) (- (point) 1)))"
+                    '(princ (concat "{{" (buffer-string) "}}")))'
+                ).format(json.dumps(name)),
+            ),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        functions = json.loads(proc.stdout)
+        self.assertIn(functions['user'][3]['indent'], functions)
 
 
 def global_setup() -> Any:
