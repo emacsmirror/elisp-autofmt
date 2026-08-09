@@ -908,17 +908,29 @@ if the package could not be loaded."
             (message "elisp-autofmt: unable to load %s" package-id)
             nil))
 
-      (let* ((filename (find-library-name package-id))
-             (filename-cache-name-only (elisp-autofmt--cache-api-encode-name filename))
-             (filename-cache-name-full
-              (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
+      (let ((filename
+             ;; Signals when the library isn't on the `load-path', a mistyped
+             ;; name in `elisp-autofmt-load-packages-local' for e.g.
+             (condition-case-unless-debug _err
+                 (find-library-name package-id)
+               (error
+                (message "elisp-autofmt: unable to find library %s" package-id)
+                nil))))
 
-        ;; Ensure the cache is newer than it's source.
-        (when (or (null (file-exists-p filename-cache-name-full))
-                  (elisp-autofmt--cache-api-file-is-older filename-cache-name-full filename))
-          (elisp-autofmt--cache-api-generate-for-package
-           filename-cache-name-full package-id skip-require))
-        filename-cache-name-only))))
+        (when filename
+          (let* ((filename-cache-name-only (elisp-autofmt--cache-api-encode-name filename))
+                 (filename-cache-name-full
+                  (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
+
+            ;; Ensure the cache is newer than it's source.
+            (when (or (null (file-exists-p filename-cache-name-full))
+                      (elisp-autofmt--cache-api-file-is-older filename-cache-name-full filename))
+              (elisp-autofmt--cache-api-generate-for-package
+               filename-cache-name-full package-id skip-require))
+
+            ;; Generating may have failed, never name a file that isn't there.
+            (when (file-exists-p filename-cache-name-full)
+              filename-cache-name-only)))))))
 
 (defun elisp-autofmt--cache-api-ensure-cache-for-filepath (filepath)
   "Generate cache for FILEPATH.

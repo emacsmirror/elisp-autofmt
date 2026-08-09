@@ -157,6 +157,13 @@ LOCAL_PACKAGE_USER_TAIL_PARTIAL = """\
 ;; End:
 """
 
+# A package name that is not on the `load-path', beside a valid path.
+LOCAL_PACKAGE_USER_TAIL_UNKNOWN = """\
+;; Local Variables:
+;; elisp-autofmt-load-packages-local: ("./fixture.el" "no-such-package-xyz")
+;; End:
+"""
+
 # The indentation `fixture-indent' declares, only reachable via its definitions.
 LOCAL_PACKAGE_FORMATTED = "(fixture-indent ((a 1))\n    (list a a))"
 
@@ -279,6 +286,17 @@ class LocalPackagePathFailure(unittest.TestCase):
         self.assertEqual(returncode, 0)
         # Formatted using `fixture.el', whose cache was generated even though
         # the entry beside it failed.
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+    def test_unknown_package_still_formats(self) -> None:
+        """A package that is not on the `load-path' must be reported, not signaled.
+
+        ``find-library-name`` signals for an unknown name, which escaped as an
+        unhandled error, the same symptom a missing path used to produce.
+        """
+        result, stderr, returncode = self._run(LOCAL_PACKAGE_USER_TAIL_UNKNOWN)
+        self.assertEqual(returncode, 0)
+        self.assertIn('unable to find library', stderr)
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
     def test_missing_program_is_reported(self) -> None:
