@@ -965,38 +965,48 @@ if the definitions could not be generated."
   (let ((filename-cache-name-full
          (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
 
-    ;; On failure nothing was written, returning the name regardless
-    ;; would reference a cache file that does not exist.
-    (when (or
-           ;; Up to date, nothing to generate.
-           (and (file-exists-p filename-cache-name-full)
-                (null
-                 (elisp-autofmt--cache-api-file-is-older
-                  filename-cache-name-full
-                  filename
-                  ;; The generators themselves: an upgrade can change what
-                  ;; they write (a corrected key encoding for e.g.), which no
-                  ;; source reflects, so an existing cache would keep the old
-                  ;; form until Emacs itself or the source happened to change.
-                  elisp-autofmt--this-file
-                  elisp-autofmt--bin)))
+    (cond
+     ;; Up to date, nothing to generate.
+     ((and (file-exists-p filename-cache-name-full)
+           (null
+            (elisp-autofmt--cache-api-file-is-older
+             filename-cache-name-full
+             filename
+             ;; The generators themselves: an upgrade can change what
+             ;; they write (a corrected key encoding for e.g.), which no
+             ;; source reflects, so an existing cache would keep the old
+             ;; form until Emacs itself or the source happened to change.
+             elisp-autofmt--this-file
+             elisp-autofmt--bin)))
+      filename-cache-name-only)
 
-           ;; Generating can fail on an unwritable cache directory, a default
-           ;; package that fails to load or unexpected `load-history' data,
-           ;; so the message must not assert which of them it was.
-           (condition-case-unless-debug err
-               (progn
-                 ;; Creating the directory fails the same way writing into it
-                 ;; does, so it belongs inside this handler. It's only needed
-                 ;; when something is about to be written.
-                 (elisp-autofmt--cache-api-directory-ensure)
-                 (funcall generate-fn filename-cache-name-full))
-             (error
-              (message "elisp-autofmt: unable to generate %s (%s)"
-                       filename-cache-name-full
-                       (error-message-string err))
-              nil)))
-      filename-cache-name-only)))
+     ;; Generating can fail on an unwritable cache directory, a default
+     ;; package that fails to load or unexpected `load-history' data,
+     ;; so the message must not assert which of them it was.
+     ((condition-case-unless-debug err
+          (progn
+            ;; Creating the directory fails the same way writing into it
+            ;; does, so it belongs inside this handler. It's only needed
+            ;; when something is about to be written.
+            (elisp-autofmt--cache-api-directory-ensure)
+            (funcall generate-fn filename-cache-name-full))
+        (error
+         (message "elisp-autofmt: unable to generate %s (%s)"
+                  filename-cache-name-full
+                  (error-message-string err))
+         nil))
+      filename-cache-name-only)
+
+     ;; Regenerating failed but the cache from an earlier run is still there.
+     ;; It describes all but the most recent edits, which is a far better
+     ;; result than formatting as if the definitions did not exist.
+     ;; Only a cache that was never written can't be named here.
+     ((file-exists-p filename-cache-name-full)
+      (message "elisp-autofmt: using an out of date cache %s" filename-cache-name-full)
+      filename-cache-name-only)
+
+     (t
+      nil))))
 
 (defun elisp-autofmt--cache-api-ensure-cache-for-emacs (use-external-emacs)
   "Ensure cache exists.

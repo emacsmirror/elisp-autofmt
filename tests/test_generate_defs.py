@@ -497,6 +497,54 @@ class CacheNameNearLimit(unittest.TestCase):
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
 
+class LocalPackageStaleCacheFallback(unittest.TestCase):
+    """A cache that cannot be regenerated must still be used.
+
+    Dropping the name discarded a cache that was already written and
+    perfectly readable, silently formatting without those definitions and
+    writing the buffer back with the wrong indentation on save.
+    """
+
+    def test_broken_source_uses_previous_cache(self) -> None:
+        """An unparsable source must fall back to the cache from before it."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            fixture_path = os.path.join(temp_dir, "fixture.el")
+            source_path = os.path.join(temp_dir, "main.el")
+            cache_dir = os.path.join(temp_dir, "cache")
+            source = LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL
+
+            for filepath, text in (
+                    (fixture_path, LOCAL_PACKAGE_SOURCE),
+                    (source_path, source),
+            ):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            # Write the cache, so there is something to fall back to.
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+            self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+            self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+            # Break the fixture so `--gen-defs' fails, and date it ahead of
+            # the cache so regenerating is attempted rather than skipped.
+            with open(fixture_path, 'w', encoding='utf-8') as fh:
+                fh.write(LOCAL_PACKAGE_SOURCE + '(defmacro broken\n')
+            fixture_time = os.path.getmtime(fixture_path) + 10.0
+            os.utime(fixture_path, (fixture_time, fixture_time))
+
+            # Mis-indent again, an already formatted buffer would pass anyway.
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(source)
+
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+
 class LocalPackagePathParentRelative(unittest.TestCase):
     """A parent relative path must resolve to the parent directory.
 
