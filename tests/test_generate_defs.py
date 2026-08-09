@@ -603,6 +603,34 @@ class LoadPackagesLocalNonString(unittest.TestCase):
         # The valid entry beside it was still used.
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
+    def test_non_list_value_still_formats(self) -> None:
+        """A bare string instead of a list must be reported, not signal.
+
+        Guarding the entries left the container unguarded, where `pop' signals
+        and the error escapes `before-save-hook', so the file is never saved.
+        """
+        _result, stderr, returncode = format_with_fixture(
+            LOCAL_PACKAGE_USER_HEAD,
+            ("--eval", '(setq-default elisp-autofmt-load-packages-local "./fixture.el")'),
+        )
+        self.assertEqual(returncode, 0)
+        self.assertIn('must be a list', stderr)
+        self.assertNotIn('wrong-type-argument', stderr)
+
+    def test_dotted_list_still_formats(self) -> None:
+        """A dotted pair - a mis-quoted two-entry list - must not signal.
+
+        ``listp`` is happy with any cons, so the guard passed the value on
+        and the second `pop' signaled on the tail string.
+        """
+        _result, stderr, returncode = format_with_fixture(
+            LOCAL_PACKAGE_USER_HEAD,
+            ("--eval", '(setq-default elisp-autofmt-load-packages-local (cons "./fixture.el" "ert"))'),
+        )
+        self.assertEqual(returncode, 0)
+        self.assertIn('must be a list', stderr)
+        self.assertNotIn('wrong-type-argument', stderr)
+
 
 class DiagnosticRepeats(unittest.TestCase):
     """A condition that stays put must report itself once, not on every format.

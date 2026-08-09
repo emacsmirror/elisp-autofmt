@@ -1139,7 +1139,21 @@ nil when the built-in definitions are unavailable."
             (package-list-paths (list))
             (package-list (list)))
 
-        (let ((packages elisp-autofmt-load-packages-local))
+        (let ((packages
+               (cond
+                ;; A bare string instead of a list of them is an easy mistake,
+                ;; where `pop' signals and the error escapes `before-save-hook',
+                ;; aborting the save. Not `listp', which accepts a dotted pair
+                ;; (a mis-quoted two-entry list for e.g.) whose tail `pop'
+                ;; still signals on, and reads a circular list as fine when
+                ;; the `while' below would never finish.
+                ((proper-list-p elisp-autofmt-load-packages-local)
+                 elisp-autofmt-load-packages-local)
+                (t
+                 (elisp-autofmt--message-once
+                  "elisp-autofmt: elisp-autofmt-load-packages-local must be a list, not %S"
+                  elisp-autofmt-load-packages-local)
+                 nil))))
           (while packages
             (let ((var (pop packages)))
               (cond
