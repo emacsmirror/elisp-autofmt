@@ -811,6 +811,52 @@ UNWRITABLE_SOURCE = """\
 """
 
 
+class SignalDeathReported(unittest.TestCase):
+    """A formatter killed outright must be reported, not pass silently.
+
+    Killed, it writes no ``stderr``, which took the branch that says
+    nothing - the save completed with the buffer unformatted and no sign
+    anything had failed.
+    """
+
+    # Consumes the input, then dies the way the OOM killer kills: no
+    # output, no exit code, only a signal.
+    KILLED_WRAPPER = """\
+#!/bin/sh
+cat > /dev/null
+kill -KILL $$
+"""
+
+    def test_killed_formatter_is_reported(self) -> None:
+        """A format killed by a signal must name the failure."""
+        if os.name != 'posix':
+            self.skipTest('needs POSIX signals')
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            wrapper = os.path.join(temp_dir, "python-wrapper")
+            with open(wrapper, 'w', encoding='utf-8') as fh:
+                fh.write(self.KILLED_WRAPPER)
+            os.chmod(wrapper, 0o755)
+
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(UNWRITABLE_SOURCE)
+
+            result, stderr, returncode = emacs_format_file(
+                source_path,
+                os.path.join(temp_dir, "cache"),
+                ("--eval", '(setq elisp-autofmt-python-bin "{:s}")'.format(wrapper)),
+            )
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        # Left as it was, with the failure named.
+        self.assertIn('no output', stderr)
+        self.assertIn('list  1', result)
+
+
 class UpgradeInvalidatesCache(unittest.TestCase):
     """A cache from before the installed elisp-autofmt must regenerate.
 
@@ -937,6 +983,62 @@ class CacheDirectoryUnwritable(unittest.TestCase):
         self.assertNotIn('Traceback', stderr)
         # An unhandled signal prints the failing form, `message` output does not.
         self.assertNotIn('make-directory(', stderr)
+
+
+# Two definitions, the stand-in formatter below only ever writes the first,
+# so a result equal to the input means its output was rejected.
+SIGNAL_SOURCE = """\
+(defun a ()
+  (list 1))
+(defun b ()
+  (list 2))
+"""
+
+# Writes a partial (but valid) result, then kills itself with SIGINT, whose
+# signal number is 2 - the same number as the exit code meaning success.
+SIGNAL_WRAPPER = """\
+#!/bin/sh
+printf '(defun a ()\\n  (list 1))\\n'
+kill -INT $$
+"""
+
+
+class FormatterKilledBySignal(unittest.TestCase):
+    """Output from a formatter killed by a signal must never be used.
+
+    ``process-exit-status`` reports the signal number for a child killed by
+    one, which collides with the ``--exit-code=2`` success sentinel, so a
+    formatter killed with SIGINT had its partial output written over the
+    whole buffer - and saved to disk from ``before-save-hook``.
+    """
+
+    def test_signal_killed_leaves_buffer(self) -> None:
+        """A truncated result must be rejected, leaving the buffer alone."""
+        if os.name != 'posix':
+            self.skipTest('needs POSIX signals')
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            wrapper = os.path.join(temp_dir, "formatter-killed")
+            with open(wrapper, 'w', encoding='utf-8') as fh:
+                fh.write(SIGNAL_WRAPPER)
+            os.chmod(wrapper, 0o755)
+
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(SIGNAL_SOURCE)
+
+            result, stderr, returncode = emacs_format_file(
+                source_path,
+                os.path.join(temp_dir, "cache"),
+                ("--eval", "(setq elisp-autofmt-python-bin {:s})".format(json.dumps(wrapper))),
+            )
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertEqual(result, SIGNAL_SOURCE)
 
 
 # A name outside ASCII, which latin-1 can encode as a single byte that is

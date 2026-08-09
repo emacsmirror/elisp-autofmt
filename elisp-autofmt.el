@@ -582,7 +582,18 @@ Return a cons cell comprised of the:
                   (while (/= sentinel-called sentinel-called-expect)
                     (accept-process-output))
 
-                  (let ((exit-code (process-exit-status proc-out))
+                  (let ((exit-code
+                         (cond
+                          ;; `process-exit-status' reports the signal number for
+                          ;; a child killed by one, which collides with the exit
+                          ;; code used to mean success, so signal 2 would pass
+                          ;; the killed process's partial output off as a
+                          ;; complete format. Use the string `call-process'
+                          ;; returns in this case, which is never a code.
+                          ((eq (process-status proc-out) 'signal)
+                           (format "signal %d" (process-exit-status proc-out)))
+                          (t
+                           (process-exit-status proc-out))))
                         (stderr-as-string
                          (cond
                           ((zerop (buffer-size stderr-buffer))
@@ -1484,13 +1495,20 @@ Argument IS-INTERACTIVE is set when running interactively."
           ;; Calling the process is completed.
           (cond
            ((or (null (eq exit-code 2)) stderr-as-string)
-            (when stderr-as-string
+            (cond
+             (stderr-as-string
               (cond
                (exit-code
                 (message "elisp-autofmt: error code %S, output\n%s" exit-code stderr-as-string))
                (t
                 ;; The program could not run, this error will be from emacs (not multi-line)
                 (message "elisp-autofmt: %s" stderr-as-string))))
+             (exit-code
+              ;; A formatter killed outright (the OOM killer for e.g.) has no
+              ;; chance to say why and writes nothing, which took the silent
+              ;; branch - and a buffer which quietly stops formatting is
+              ;; worse than a terse report.
+              (message "elisp-autofmt: error code %S, no output" exit-code)))
 
             ;; A command that could not run has no exit code to report,
             ;; the reason was messaged above, see `elisp-autofmt--call-process'.
