@@ -196,7 +196,11 @@ Customization (API Definitions)
 ``elisp-autofmt-load-packages-local`` (``nil``), added to ``safe-local-variable``.
    A list of strings representing:
 
-   - Packages to load definitions from (e.g. ``ert``, ``abbrev``).
+   - Packages to take definitions from (e.g. ``ert``, ``abbrev``).
+
+     The definitions come from the packages this Emacs has loaded,
+     formatting a file never loads one itself.
+     A package that is not loaded contributes no definitions and is reported.
    - Paths relative to the current file (any string starting with a ``.``),
      e.g. ``"./multi-file-package.el"``.
 

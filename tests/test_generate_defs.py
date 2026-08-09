@@ -148,6 +148,66 @@ class SimpleTestBuiltinPackage_File(unittest.TestCase):
         self.assertEqual(data['functions']['insert-directory-safely'], ['func', 2, 4, {}])
 
 
+class PackageDefsNotLoaded(unittest.TestCase):
+    """A package the running Emacs never loaded must not write a cache.
+
+    Definitions come from `load-history', which holds nothing for it, so an
+    empty table was written and reported as generated. Being newer than the
+    package source, that file was treated as up to date from then on, so the
+    real definitions were never picked up on any later run either.
+
+    Formatting always skips the `require' (arbitrary code must not be loaded
+    to format a file), which is what makes this the common case rather than
+    an obscure one.
+    """
+
+    @staticmethod
+    def _generate_skipping_require(output: str, package: str, preload: bool) -> str:
+        import json
+
+        cmd = [
+            EMACS_BIN,
+            "--batch",
+            "-Q",
+            "-l", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+        ]
+        if preload:
+            cmd.extend(("--eval", "(require '{:s})".format(package)))
+        cmd.extend((
+            "--eval",
+            '(princ (format "%S" (elisp-autofmt--cache-api-generate-for-package {:s} {:s} t)))'.format(
+                json.dumps(output), json.dumps(package),
+            ),
+        ))
+        proc = subprocess.run(tuple(cmd), check=True, capture_output=True, text=True)
+        return proc.stdout
+
+    def test_unloaded_package_writes_nothing(self) -> None:
+        """Nothing may be written, and the failure has to be reported."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+            output = os.path.join(temp_dir, "not-loaded.json")
+            self.assertEqual(self._generate_skipping_require(output, "ert", False), 'nil')
+            self.assertFalse(os.path.exists(output))
+
+    def test_loaded_package_writes_definitions(self) -> None:
+        """The same call must succeed once the package is loaded.
+
+        Without this the test above would pass on a writer that never works.
+        """
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+            output = os.path.join(temp_dir, "loaded.json")
+            self.assertEqual(self._generate_skipping_require(output, "ert", True), 't')
+            with open(output, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+        self.assertEqual(data['functions']['ert-deftest'][0], 'macro')
+
+
 class SimpleTestBuiltin(unittest.TestCase):
     def test_check_simple(self) -> None:
         data = generate_defs_builtin_as_json()

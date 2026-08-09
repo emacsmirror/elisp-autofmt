@@ -83,8 +83,9 @@ Otherwise existing line-breaks are kept and only indentation is performed."
   "Additional packages/modules to include definitions from.
 
 Each entry is a string which may be:
-- A package name (e.g. \"pcase\") which will be loaded
-  if it isn't loaded by default on Emacs startup.
+- A package name (e.g. \"pcase\"), taking the definitions from this Emacs.
+  Formatting never loads the package, a package this session has not
+  loaded contributes nothing and is reported.
 - A buffer relative path (beginning with a \".\"),
   which is intended to support sharing definitions for multi-file packages.
 
@@ -850,20 +851,30 @@ signaling when FILEPATH cannot be written."
            (message "Unable to load %s" package-id)
            nil))
 
-         ;; Ensure the cache is newer than its source.
-         (with-temp-buffer
-           (insert "{\n")
-           ;; Allow for other kinds of data in these files in the future.
-           (insert "\"functions\": {\n")
-           (let ((block-beg (point)))
-             (let ((defs (file-loadhist-lookup package-id)))
-               (elisp-autofmt--fn-defs-insert defs t)
-               ;; Remove trailing comma (tsk).
-               (delete-region (max block-beg (- (point) 2)) (max block-beg (- (point) 1))))
-             (insert "}\n") ; "functions".
-             (insert "}\n")
-             (write-region nil nil filepath nil 0)
-             t)))))
+         (let ((defs (file-loadhist-lookup package-id)))
+           (cond
+            ;; With SKIP-REQUIRE the definitions are only available when the
+            ;; running Emacs happens to have loaded the package already.
+            ;; Writing an empty table would be newer than the package source,
+            ;; so it would be considered up to date from then on and the real
+            ;; definitions would never be picked up.
+            ((and skip-require (null defs))
+             (message "elisp-autofmt: no definitions loaded for %s" package-id)
+             nil)
+            (t
+             ;; Ensure the cache is newer than its source.
+             (with-temp-buffer
+               (insert "{\n")
+               ;; Allow for other kinds of data in these files in the future.
+               (insert "\"functions\": {\n")
+               (let ((block-beg (point)))
+                 (elisp-autofmt--fn-defs-insert defs t)
+                 ;; Remove trailing comma (tsk).
+                 (delete-region (max block-beg (- (point) 2)) (max block-beg (- (point) 1))))
+               (insert "}\n") ; "functions".
+               (insert "}\n")
+               (write-region nil nil filepath nil 0)
+               t)))))))
 
 (defun elisp-autofmt--gen-builtin-defs ()
   "Generate builtin definitions.
