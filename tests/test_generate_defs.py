@@ -328,6 +328,29 @@ class LocalPackagePathFailure(unittest.TestCase):
         self.assertNotIn('make-process(', stderr)
 
 
+class LoadPackagesLocalNonString(unittest.TestCase):
+    """A non-string entry must be reported instead of signaling.
+
+    `string-prefix-p' ran before any type check, so a symbol - an easy mistake
+    given the message implying non-string entries are tolerated - signaled
+    `wrong-type-argument' and aborted the format.
+
+    The file-local route is guarded by `list-of-strings-p', so this can only
+    be reached by setting the variable directly.
+    """
+
+    def test_non_string_entry_still_formats(self) -> None:
+        """A symbol beside a valid path must be skipped, not stop the format."""
+        result, stderr, returncode = format_with_fixture(
+            LOCAL_PACKAGE_USER_HEAD,
+            ("--eval", '(setq-default elisp-autofmt-load-packages-local (list "./fixture.el" (quote pcase)))'),
+        )
+        self.assertEqual(returncode, 0)
+        self.assertIn('skipping non-string feature reference', stderr)
+        # The valid entry beside it was still used.
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+
 # Whitespace normalization needs no definitions, only indenting a known
 # macro does, so this formats with or without a cache.
 UNWRITABLE_SOURCE = """\

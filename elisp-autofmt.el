@@ -1032,6 +1032,9 @@ Return a list of cache names (no directory)."
         (while packages
           (let ((var (pop packages)))
             (cond
+             ((null (stringp var))
+              ;; Unlikely, just a helpful hint to users.
+              (message "elisp-autofmt: skipping non-string feature reference %S" var))
              ((string-prefix-p "." var)
               (push var package-list-paths))
              (t
@@ -1040,16 +1043,12 @@ Return a list of cache names (no directory)."
       ;; Merge default and any local features into a list.
       (let ((packages-all (delete-dups package-list)))
         (dolist (package-id packages-all)
-          (cond
-           ((stringp package-id)
-            (let ((filename-cache-name-only
-                   (elisp-autofmt--cache-api-ensure-cache-for-package package-id t)))
-              ;; May fail if the package could not be loaded.
-              ;; A warning message will have already been displayed.
-              (when filename-cache-name-only
-                (push filename-cache-name-only cache-files))))
-           (t ; Unlikely, just helpful hint to users.
-            (message "elisp-autofmt: skipping non-string feature reference %S" package-id)))))
+          (let ((filename-cache-name-only
+                 (elisp-autofmt--cache-api-ensure-cache-for-package package-id t)))
+            ;; May fail if the package could not be loaded.
+            ;; A warning message will have already been displayed.
+            (when filename-cache-name-only
+              (push filename-cache-name-only cache-files)))))
 
       ;; Ensure external definitions.
       (dolist (var package-list-paths)
