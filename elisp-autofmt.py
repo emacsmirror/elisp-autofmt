@@ -3000,7 +3000,7 @@ def diff_range_calc(data_src: str, data_dst: str) -> tuple[str, int, int]:
             break
 
     # The buffers are a complete match.
-    # NOTE: test ``found_mismatch`` (not ``i + 1 == data_len_min``) so a mismatch
+    # NOTE: test `found_mismatch` (not `i + 1 == data_len_min`) so a mismatch
     # at the final index is not confused with the loop running to completion.
     if (not found_mismatch) and len(data_src) == len(data_dst):
         return '', -1, -1
@@ -3120,8 +3120,8 @@ def parse_file(fh: TextIO) -> tuple[str, NdSexp]:
                 line_has_contents = True
             case ';':  # Comment.
                 data = StringIO()
-                # A trailing ``\r`` (CRLF line-ending) ends the comment too; it is
-                # left in ``c_peek`` and dropped by the whitespace case so it does
+                # A trailing `\r` (CRLF line-ending) ends the comment too; it is
+                # left in `c_peek` and dropped by the whitespace case so it does
                 # not get stored as part of the comment text.
                 while (c_peek := fh.read(1)) not in {'', '\n', '\r'}:
                     c = c_peek
@@ -3139,9 +3139,9 @@ def parse_file(fh: TextIO) -> tuple[str, NdSexp]:
                     sexp_ctx[sexp_level].nodes.append(NdWs(line))
                 line_has_contents = False
             case ' ' | '\t' | '\r':  # White-space (space, tab, carriage-return) - ignored.
-                # NOTE: ``\r`` is dropped here so CRLF line-endings (read
-                # untranslated, see ``newline=`` in ``format_file``) don't leak
-                # into the output as stray symbols. A ``\r`` *inside* a string
+                # NOTE: `\r` is dropped here so CRLF line-endings (read
+                # untranslated, see `newline=` in `format_file`) don't leak
+                # into the output as stray symbols. A `\r` *inside* a string
                 # literal is preserved by the string-reading loop, which is
                 # intentionally left untouched.
                 pass

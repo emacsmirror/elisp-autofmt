@@ -510,7 +510,7 @@ class CompareFileInPlace(unittest.TestCase):
     uses universal-newline translation), the file path is read with an untranslated
     newline, so any ``\\r`` reaches the parser."""
 
-    # The platform line-ending elisp-autofmt writes (see ``format_file``).
+    # The platform line-ending elisp-autofmt writes (see `format_file`).
     _NL = b'\r\n' if os.name == 'nt' else b'\n'
 
     @staticmethod
