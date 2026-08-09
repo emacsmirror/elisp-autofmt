@@ -570,8 +570,10 @@ Return a cons cell comprised of the:
 (defun elisp-autofmt--call-checked (command-with-args)
   "Run COMMAND-WITH-ARGS, returning t on success.
 
+Callers use the result to know the output was written, so nil is returned
+both when the command ran and failed and when it could not run at all.
 Any `stderr' is output a message and is interpreted as failure."
-  (declare (important-return-value nil))
+  (declare (important-return-value t))
 
   (when elisp-autofmt-debug-extra-info
     (message "elisp-autofmt: running command: %s" (mapconcat #'identity command-with-args " ")))
