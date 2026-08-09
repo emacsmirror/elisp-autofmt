@@ -555,7 +555,7 @@ class CompareFileInPlace(unittest.TestCase):
 
 
 # The middle definition is mis-indented, the two either side are already
-# canonical, so the whole file formats to `NARROW_EXPECT_BUFFER'.
+# canonical, so the whole file formats to `NARROW_EXPECT_BUFFER`.
 NARROW_SOURCE_BUFFER = """\
 (defun keep-me-before ()
   (list 1))
@@ -584,7 +584,7 @@ NARROW_SOURCE_REGION = """\
   (list  3))
 """
 
-# Only `two' is in the formatted region, the others keep their extra space.
+# Only `two` is in the formatted region, the others keep their extra space.
 NARROW_EXPECT_REGION = """\
 (defun one ()
   (list  1))
@@ -641,20 +641,20 @@ class NarrowedBuffer(unittest.TestCase):
                     "(widen)"
                     "(write-region nil nil (buffer-file-name) nil 0))))"
                 ).format(
-                    # An undo list of t disables undo, taking the `erase-buffer' path.
+                    # An undo list of t disables undo, taking the `erase-buffer` path.
                     'nil' if undo else 't',
                     narrow_lines[0], narrow_lines[1],
                     region_lines[0], region_lines[1],
                     action,
                 ),
             )
-            # Not `check', a failure is reported by the `stderr' assertion.
+            # Not `check`, a failure is reported by the `stderr` assertion.
             proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
             with open(filepath, 'r', encoding='utf-8') as fh:
                 return fh.read(), proc.stderr
 
     def test_buffer_undo_disabled(self) -> None:
-        """The `erase-buffer' path must not drop text outside the restriction."""
+        """The ``erase-buffer`` path must not drop text outside the restriction."""
         result, stderr = self._run(
             NARROW_SOURCE_BUFFER, (2, 4), '(elisp-autofmt-buffer)', undo=False,
         )
@@ -662,7 +662,7 @@ class NarrowedBuffer(unittest.TestCase):
         self.assertEqual(result, NARROW_EXPECT_BUFFER)
 
     def test_buffer_undo_enabled(self) -> None:
-        """The `replace-region-contents' path must not drop it either."""
+        """The ``replace-region-contents`` path must not drop it either."""
         result, stderr = self._run(
             NARROW_SOURCE_BUFFER, (2, 4), '(elisp-autofmt-buffer)', undo=True,
         )
@@ -808,7 +808,7 @@ class GenDefsSymbolEscaping(unittest.TestCase):
     reader then rejected, leaving the buffer unformatted.
     """
 
-    # `\;' is a semicolon in the name, `\"' a double quote.
+    # `\;` is a semicolon in the name, `\"` a double quote.
     _SOURCE_DEFS = (
         ';;; fixture.el --- Fixture -*- lexical-binding: t -*-\n'
         '(defun fixture\\;semi (a)\n'
@@ -822,7 +822,7 @@ class GenDefsSymbolEscaping(unittest.TestCase):
 
     def test_escaped_symbols_round_trip(self) -> None:
         """Both names must survive being written and read back."""
-        # Invalid JSON fails to parse in `gen_defs' before reaching these.
+        # Invalid JSON fails to parse in `gen_defs` before reaching these.
         functions = gen_defs(self._SOURCE_DEFS)
         self.assertIn('fixture\\;semi', functions)
         self.assertIn('fixture\\"quote', functions)

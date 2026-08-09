@@ -151,12 +151,12 @@ class SimpleTestBuiltinPackage_File(unittest.TestCase):
 class PackageDefsNotLoaded(unittest.TestCase):
     """A package the running Emacs never loaded must not write a cache.
 
-    Definitions come from `load-history', which holds nothing for it, so an
+    Definitions come from ``load-history``, which holds nothing for it, so an
     empty table was written and reported as generated. Being newer than the
     package source, that file was treated as up to date from then on, so the
     real definitions were never picked up on any later run either.
 
-    Formatting always skips the `require' (arbitrary code must not be loaded
+    Formatting always skips the ``require`` (arbitrary code must not be loaded
     to format a file), which is what makes this the common case rather than
     an obscure one.
     """
@@ -254,14 +254,14 @@ LOCAL_PACKAGE_USER_TAIL_PARENT = """\
 ;; End:
 """
 
-# A package name that is not on the `load-path', beside a valid path.
+# A package name that is not on the `load-path`, beside a valid path.
 LOCAL_PACKAGE_USER_TAIL_UNKNOWN = """\
 ;; Local Variables:
 ;; elisp-autofmt-load-packages-local: ("./fixture.el" "no-such-package-xyz")
 ;; End:
 """
 
-# The indentation `fixture-indent' declares, only reachable via its definitions.
+# The indentation `fixture-indent` declares, only reachable via its definitions.
 LOCAL_PACKAGE_FORMATTED = "(fixture-indent ((a 1))\n    (list a a))"
 
 # Padding, enough to push the buffer past the pipe capacity (see the test).
@@ -361,12 +361,12 @@ class LocalPackagePathFailure(unittest.TestCase):
         # The entry that is not there names itself, instead of a trace-back.
         self.assertIn('unable to find file', stderr)
         self.assertNotIn('Traceback', stderr)
-        # Formatted using `fixture.el', whose cache was generated even though
+        # Formatted using `fixture.el`, whose cache was generated even though
         # the entry beside it failed.
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
     def test_unknown_package_still_formats(self) -> None:
-        """A package that is not on the `load-path' must be reported, not signaled.
+        """A package that is not on the ``load-path`` must be reported, not signaled.
 
         ``find-library-name`` signals for an unknown name, which escaped as an
         unhandled error, the same symptom a missing path used to produce.
@@ -385,7 +385,7 @@ class LocalPackagePathFailure(unittest.TestCase):
         this escaped as an unhandled error with a backtrace, aborting the
         command (and the save when formatting on save).
 
-        `elisp-autofmt-debug-extra-info' is the setting a user turns on when
+        ``elisp-autofmt-debug-extra-info`` is the setting a user turns on when
         their setup is broken, which is exactly this case, and it reports the
         exit code of a command that never ran.
         """
@@ -398,7 +398,7 @@ class LocalPackagePathFailure(unittest.TestCase):
         )
         self.assertEqual(returncode, 0)
         self.assertIn('program not found', stderr)
-        # An unhandled signal prints the failing form, `message' output does not.
+        # An unhandled signal prints the failing form, `message` output does not.
         self.assertNotIn('make-process(', stderr)
 
 
@@ -528,7 +528,7 @@ class LocalPackageStaleCacheFallback(unittest.TestCase):
             self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
             self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
-            # Break the fixture so `--gen-defs' fails, and date it ahead of
+            # Break the fixture so `--gen-defs` fails, and date it ahead of
             # the cache so regenerating is attempted rather than skipped.
             with open(fixture_path, 'w', encoding='utf-8') as fh:
                 fh.write(LOCAL_PACKAGE_SOURCE + '(defmacro broken\n')
@@ -584,11 +584,11 @@ class LocalPackagePathParentRelative(unittest.TestCase):
 class LoadPackagesLocalNonString(unittest.TestCase):
     """A non-string entry must be reported instead of signaling.
 
-    `string-prefix-p' ran before any type check, so a symbol - an easy mistake
+    ``string-prefix-p`` ran before any type check, so a symbol - an easy mistake
     given the message implying non-string entries are tolerated - signaled
-    `wrong-type-argument' and aborted the format.
+    ``wrong-type-argument`` and aborted the format.
 
-    The file-local route is guarded by `list-of-strings-p', so this can only
+    The file-local route is guarded by ``list-of-strings-p``, so this can only
     be reached by setting the variable directly.
     """
 
@@ -678,7 +678,7 @@ class CacheDirectoryUnwritable(unittest.TestCase):
         if os.geteuid() == 0:
             self.skipTest('root ignores directory permissions')
 
-        # Deliberately not honoring `TEMP_LOCAL' as the others do, a read-only
+        # Deliberately not honoring `TEMP_LOCAL` as the others do, a read-only
         # directory left behind in a persistent path is worse than losing the
         # debug override for this one test.
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -692,7 +692,7 @@ class CacheDirectoryUnwritable(unittest.TestCase):
             try:
                 result, stderr, returncode = emacs_format_file(source_path, cache_dir)
             finally:
-                # Let `TemporaryDirectory' clean up.
+                # Let `TemporaryDirectory` clean up.
                 os.chmod(cache_dir, 0o700)
 
         self.assertEqual(returncode, 0)
@@ -707,14 +707,14 @@ class CacheDirectoryUnwritable(unittest.TestCase):
 
         The test above pre-creates the directory, so it only covers the write
         failing. Creating it ran outside every handler, signaling out of
-        `before-save-hook' with a backtrace and aborting the save.
+        ``before-save-hook`` with a backtrace and aborting the save.
         """
         if os.name != 'posix':
             self.skipTest('needs POSIX directory permissions')
         if os.geteuid() == 0:
             self.skipTest('root ignores directory permissions')
 
-        # Deliberately not honoring `TEMP_LOCAL' as the others do, see above.
+        # Deliberately not honoring `TEMP_LOCAL` as the others do, see above.
         with tempfile.TemporaryDirectory() as temp_dir:
             source_path = os.path.join(temp_dir, "main.el")
             with open(source_path, 'w', encoding='utf-8') as fh:
@@ -729,12 +729,12 @@ class CacheDirectoryUnwritable(unittest.TestCase):
                     os.path.join(parent_dir, "cache"),
                 )
             finally:
-                # Let `TemporaryDirectory' clean up.
+                # Let `TemporaryDirectory` clean up.
                 os.chmod(parent_dir, 0o700)
 
         self.assertEqual(returncode, 0)
         self.assertNotIn('Traceback', stderr)
-        # An unhandled signal prints the failing form, `message' output does not.
+        # An unhandled signal prints the failing form, `message` output does not.
         self.assertNotIn('make-directory(', stderr)
 
 
@@ -783,7 +783,7 @@ class CacheWriteEncoding(unittest.TestCase):
         self.assertIn('héllo', data['functions'])
 
 
-# Names needing escaping when written as JSON, `json.dumps' spells each of
+# Names needing escaping when written as JSON, `json.dumps` spells each of
 # these the same way elisp does, so they double as the elisp literals below.
 JSON_ESCAPE_CASES = ('plain', 'foo"bar', 'foo\\bar', 'foo\nbar', 'a\tb')
 
@@ -811,7 +811,7 @@ class JsonStringEscaping(unittest.TestCase):
         """
         import json
 
-        # The writer emits one `"name": [...],' entry per call, drop the
+        # The writer emits one `"name": [...],` entry per call, drop the
         # trailing comma and wrap them to make a document to parse.
         proc = subprocess.run(
             (
