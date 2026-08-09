@@ -685,6 +685,29 @@ class NarrowedBuffer(unittest.TestCase):
         self.assertEqual(result, NARROW_EXPECT_REGION)
 
 
+def gen_defs(source: str) -> dict[str, object]:
+    """Run ``--gen-defs`` over SOURCE, returning its "functions" table."""
+    import json
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source_path = os.path.join(temp_dir, 'fixture.el')
+        with open(source_path, 'w', encoding='utf-8') as fh:
+            fh.write(source)
+        output_path = os.path.join(temp_dir, 'fixture.json')
+        subprocess.check_call((
+            sys.executable,
+            os.path.join(BASE_DIR, 'elisp-autofmt.py'),
+            '--gen-defs',
+            source_path,
+            output_path,
+        ))
+        with open(output_path, 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+    assert isinstance(data, dict)
+    functions = data['functions']
+    assert isinstance(functions, dict)
+    return functions
+
+
 class GenDefsNullHints(unittest.TestCase):
     """Regression tests for the hints of a definition that declares none.
 
@@ -713,29 +736,6 @@ class GenDefsNullHints(unittest.TestCase):
         '  (fixture-indent ((a 1))\n'
         '    (fixture-plain a a)))\n'
     )
-
-    @staticmethod
-    def _gen_defs(source: str) -> dict[str, object]:
-        """Run ``--gen-defs`` over SOURCE, returning its "functions" table."""
-        import json
-        with tempfile.TemporaryDirectory() as temp_dir:
-            source_path = os.path.join(temp_dir, 'fixture.el')
-            with open(source_path, 'w', encoding='utf-8') as fh:
-                fh.write(source)
-            output_path = os.path.join(temp_dir, 'fixture.json')
-            subprocess.check_call((
-                sys.executable,
-                os.path.join(BASE_DIR, 'elisp-autofmt.py'),
-                '--gen-defs',
-                source_path,
-                output_path,
-            ))
-            with open(output_path, 'r', encoding='utf-8') as fh:
-                data = json.load(fh)
-        assert isinstance(data, dict)
-        functions = data['functions']
-        assert isinstance(functions, dict)
-        return functions
 
     @staticmethod
     def _format_with_defs(source: str, functions: dict[str, object]) -> tuple[str, str]:
@@ -768,7 +768,7 @@ class GenDefsNullHints(unittest.TestCase):
         """Pin the spelling ``--gen-defs`` uses for a definition without hints.
         Switching the writer to ``{}`` is fine, but must be a deliberate edit here
         rather than a silent divergence from the Emacs side cache."""
-        functions = self._gen_defs(self._SOURCE_DEFS)
+        functions = gen_defs(self._SOURCE_DEFS)
         # The 0/0 is not the real arity, `parse_local_defs` only tracks the
         # `&rest` / `&optional` break point (see its docstring).
         self.assertEqual(functions['fixture-plain'], ['func', 0, 0, None])
@@ -798,6 +798,34 @@ class GenDefsNullHints(unittest.TestCase):
         result_no_hint, _stderr = self._format_with_defs(
             self._SOURCE_USING_MACRO, functions_for(None, None))
         self.assertNotEqual(result_null, result_no_hint)
+
+
+class GenDefsSymbolEscaping(unittest.TestCase):
+    """Regression tests for symbol names that need escaping when written as JSON.
+
+    An elisp symbol may contain almost anything once escaped with a backslash.
+    Interpolating the name into the output raw wrote invalid JSON, which the
+    reader then rejected, leaving the buffer unformatted.
+    """
+
+    # `\;' is a semicolon in the name, `\"' a double quote.
+    _SOURCE_DEFS = (
+        ';;; fixture.el --- Fixture -*- lexical-binding: t -*-\n'
+        '(defun fixture\\;semi (a)\n'
+        '  "Doc."\n'
+        '  (list a))\n'
+        '(defun fixture\\"quote (a)\n'
+        '  "Doc."\n'
+        '  (list a))\n'
+        "(provide 'fixture)\n"
+    )
+
+    def test_escaped_symbols_round_trip(self) -> None:
+        """Both names must survive being written and read back."""
+        # Invalid JSON fails to parse in `gen_defs' before reaching these.
+        functions = gen_defs(self._SOURCE_DEFS)
+        self.assertIn('fixture\\;semi', functions)
+        self.assertIn('fixture\\"quote', functions)
 
 
 class DiffRangeCalc(unittest.TestCase):

@@ -3626,10 +3626,15 @@ def main_generate_defs() -> bool:
                 else:
                     fh.write(',\n')
                 symbol_type, nargs_min, nargs_max, hints = val
-                nargs_min_str = str(nargs_min) if isinstance(nargs_min, int) else '"{:s}"'.format(nargs_min)
-                nargs_max_str = str(nargs_max) if isinstance(nargs_max, int) else '"{:s}"'.format(nargs_max)
-                fh.write('"{:s}": ["{:s}", {:s}, {:s}, {:s}]'.format(
-                    key, symbol_type, nargs_min_str, nargs_max_str, json.dumps(hints)
+                # Encode every value, a symbol name may contain characters
+                # that need escaping (a quote or a backslash for e.g.).
+                # `json.dumps` also writes the counts, which are an int or "many".
+                fh.write('{:s}: [{:s}, {:s}, {:s}, {:s}]'.format(
+                    json.dumps(key),
+                    json.dumps(symbol_type),
+                    json.dumps(nargs_min),
+                    json.dumps(nargs_max),
+                    json.dumps(hints),
                 ))
             fh.write('')
             fh.write('}\n')  # 'functions'.

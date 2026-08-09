@@ -616,12 +616,32 @@ Any `stderr' is output a message and is interpreted as failure."
 ;; For `find-lisp-object-file-name'.
 ;; (require 'help-fns)
 
+(defun elisp-autofmt--json-string (str)
+  "Return STR as a JSON string, the enclosing quotes included."
+  (declare (important-return-value t))
+  ;; A symbol name may hold any character once escaped, so writing it out
+  ;; directly can produce a broken string which the reader then rejects.
+  ;;
+  ;; `json-encode-string' would do this, however requiring `json' adds its own
+  ;; definitions to `load-history', which the built-in cache is generated from,
+  ;; so the definitions users format against would depend on this detail.
+  (let ((result (string-replace "\"" "\\\"" (string-replace "\\" "\\\\" str))))
+
+    ;; Control characters must be escaped as well. A symbol name containing one
+    ;; is far fetched, the test keeps the output valid instead of assuming so.
+    (when (string-match-p "[[:cntrl:]]" result)
+      (setq result
+            (replace-regexp-in-string
+             "[[:cntrl:]]" (lambda (match) (format "\\u%04x" (aref match 0))) result
+             t t)))
+    (concat "\"" result "\"")))
+
 (defun elisp-autofmt--cache-api-val-as-str (val)
   "Return the string representation of VAL (use for JSON encoding)."
   (declare (important-return-value t))
   (cond
    ((symbolp val)
-    (concat "\"" (symbol-name val) "\""))
+    (elisp-autofmt--json-string (symbol-name val)))
    (t
     (number-to-string val))))
 
@@ -676,7 +696,8 @@ Any `stderr' is output a message and is interpreted as failure."
           (push (format "\"indent\": %d" val) properties))
          ((symbolp val)
           ;; Perform the lookup here, avoid the burden on the caller having to check!
-          (push (format "\"indent\": \"%s\"" (symbol-name val)) properties)))))
+          (push
+           (concat "\"indent\": " (elisp-autofmt--json-string (symbol-name val))) properties)))))
 
     (let ((val (function-get sym-id 'doc-string-elt t)))
       (when val
@@ -684,12 +705,13 @@ Any `stderr' is output a message and is interpreted as failure."
          ((numberp val)
           (push (format "\"doc-string\": %d" val) properties))
          ((symbolp val)
-          (push (format "\"doc-string\": \"%s\"" (symbol-name val)) properties)))))
+          (push (concat "\"doc-string\": " (elisp-autofmt--json-string (symbol-name val)))
+                properties)))))
 
-    (insert "\"" (string-replace "\\" "\\\\" sym-name) "\": ")
+    (insert (elisp-autofmt--json-string sym-name) ": ")
     (insert
      "["
-     (concat "\"" (symbol-name sym-ty) "\"")
+     (elisp-autofmt--json-string (symbol-name sym-ty))
      ", "
      (elisp-autofmt--cache-api-val-as-str (car arity))
      ", "

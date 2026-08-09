@@ -372,6 +372,50 @@ class CacheDirectoryUnwritable(unittest.TestCase):
         self.assertEqual(result, UNWRITABLE_EXPECT)
 
 
+# Names needing escaping when written as JSON, `json.dumps' spells each of
+# these the same way elisp does, so they double as the elisp literals below.
+JSON_ESCAPE_CASES = ('plain', 'foo"bar', 'foo\\bar', 'foo\nbar', 'a\tb')
+
+
+class JsonStringEscaping(unittest.TestCase):
+    """The Emacs side writer must escape names, as ``--gen-defs`` does.
+
+    Only backslashes were escaped, so a symbol holding a quote wrote a broken
+    string and the whole cache failed to parse when read back.
+    """
+
+    def test_names_round_trip(self) -> None:
+        """Every name must survive being written and parsed back.
+
+        Driving the writer rather than the escaping alone, so this fails on the
+        invalid JSON it used to produce, not merely on a missing function.
+        """
+        import json
+
+        # The writer emits one `"name": [...],' entry per call, drop the
+        # trailing comma and wrap them to make a document to parse.
+        proc = subprocess.run(
+            (
+                EMACS_BIN,
+                "--batch",
+                "-Q",
+                "-l", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                "--eval", (
+                    "(with-temp-buffer"
+                    "(dolist (s (list {:s}))"
+                    "(elisp-autofmt--cache-api-insert-function-to-file"
+                    " (intern s) s 'func (cons 0 0)))"
+                    "(delete-region (max (point-min) (- (point) 2)) (max (point-min) (- (point) 1)))"
+                    '(princ (concat "{{" (buffer-string) "}}")))'
+                ).format(' '.join(json.dumps(s) for s in JSON_ESCAPE_CASES)),
+            ),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(list(json.loads(proc.stdout)), list(JSON_ESCAPE_CASES))
+
+
 def global_setup() -> Any:
     data = None
     # shutil.rmtree(TEMP_LOCAL, ignore_errors=True)
