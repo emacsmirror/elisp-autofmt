@@ -586,10 +586,17 @@ Any `stderr' is output a message and is interpreted as failure."
                      (elisp-autofmt--call-process proc-id command-with-args nil stdout-buffer)))
 
           (when stderr-as-string
-            (message "elisp-autofmt: error output\n%s" stderr-as-string))
+            (cond
+             (exit-code
+              (message "elisp-autofmt: error output\n%s" stderr-as-string))
+             (t
+              ;; The program could not run, this error is from emacs (not multi-line).
+              (message "elisp-autofmt: %s" stderr-as-string))))
 
           ;; Calling the process is completed.
           (cond
+           ((null exit-code)
+            nil)
            ((null (zerop exit-code))
             (message "elisp-autofmt: Command %S failed with exit code %d!"
                      command-with-args
@@ -916,7 +923,8 @@ if the package could not be loaded."
 (defun elisp-autofmt--cache-api-ensure-cache-for-filepath (filepath)
   "Generate cache for FILEPATH.
 
-Return the cache name only (no directory)."
+Return the cache name only (no directory) or nil
+if the definitions could not be generated."
   (declare (important-return-value t))
 
   (let* ((filename-cache-name-only (elisp-autofmt--cache-api-encode-name-external filepath))
@@ -927,20 +935,23 @@ Return the cache name only (no directory)."
            (or (null (file-exists-p filename-cache-name-full))
                (elisp-autofmt--cache-api-file-is-older filename-cache-name-full filepath))))
 
-      (when needs-update
-        (let ((command-with-args
-               (append
-                ;; Python command (or empty to directly execute the script)
-                (elisp-autofmt--python-commands-or-empty)
-                ;; Main command.
-                (list
-                 elisp-autofmt--bin
-                 "--gen-defs"
-                 filepath
-                 (expand-file-name filename-cache-name-full))))
-              (process-environment (elisp-autofmt--python-env-prepend process-environment)))
-          (elisp-autofmt--call-checked command-with-args)))
-      filename-cache-name-only)))
+      ;; On failure nothing was written, returning the name regardless
+      ;; would reference a cache file that does not exist.
+      (when (or (null needs-update)
+                (let ((command-with-args
+                       (append
+                        ;; Python command (or empty to directly execute the script)
+                        (elisp-autofmt--python-commands-or-empty)
+                        ;; Main command.
+                        (list
+                         elisp-autofmt--bin
+                         "--gen-defs"
+                         filepath
+                         (expand-file-name filename-cache-name-full))))
+                      (process-environment
+                       (elisp-autofmt--python-env-prepend process-environment)))
+                  (elisp-autofmt--call-checked command-with-args)))
+        filename-cache-name-only))))
 
 (defun elisp-autofmt--cache-api-cache-update (buffer-directory)
   "Ensure packages are up to date for `current-buffer' in BUFFER-DIRECTORY.
@@ -978,8 +989,13 @@ Return a list of cache names (no directory)."
 
       ;; Ensure external definitions.
       (dolist (var package-list-paths)
-        (let ((filename (file-name-concat buffer-directory (substring var 1))))
-          (push (elisp-autofmt--cache-api-ensure-cache-for-filepath filename) cache-files))))
+        (let* ((filename (file-name-concat buffer-directory (substring var 1)))
+               (filename-cache-name-only
+                (elisp-autofmt--cache-api-ensure-cache-for-filepath filename)))
+          ;; May fail if the definitions could not be generated.
+          ;; A warning message will have already been displayed.
+          (when filename-cache-name-only
+            (push filename-cache-name-only cache-files)))))
 
     cache-files))
 

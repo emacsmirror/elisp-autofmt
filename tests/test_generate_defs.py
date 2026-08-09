@@ -150,6 +150,16 @@ LOCAL_PACKAGE_USER_TAIL = """\
 ;; End:
 """
 
+# A missing path listed beside a valid one, generating its cache always fails.
+LOCAL_PACKAGE_USER_TAIL_PARTIAL = """\
+;; Local Variables:
+;; elisp-autofmt-load-packages-local: ("./fixture.el" "./nope.el")
+;; End:
+"""
+
+# The indentation `fixture-indent' declares, only reachable via its definitions.
+LOCAL_PACKAGE_FORMATTED = "(fixture-indent ((a 1))\n    (list a a))"
+
 # Padding, enough to push the buffer past the pipe capacity (see the test).
 LOCAL_PACKAGE_PAD_NUM = 2000
 
@@ -213,7 +223,79 @@ class LocalPackagePathColdCache(unittest.TestCase):
 
         # The mis-indentation was corrected using the macro's `(declare (indent 1))`,
         # which only happens when the definitions were generated and read back.
-        self.assertIn("(fixture-indent ((a 1))\n    (list a a))", result)
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+
+class LocalPackagePathFailure(unittest.TestCase):
+    """An entry whose definitions cannot be generated must not break formatting.
+
+    Generating the cache for a path runs ``--gen-defs``. When that fails there is
+    no cache file, so the name must not be passed on to the formatter, and a
+    program that cannot be spawned at all must be reported rather than signaled.
+    """
+
+    @staticmethod
+    def _run(tail: str, extra_eval: tuple[str, ...] = ()) -> tuple[str, str, int]:
+        """Format a buffer using TAIL as its local variables, return the result."""
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            source = LOCAL_PACKAGE_USER_HEAD + tail
+            for name, text in (("fixture.el", LOCAL_PACKAGE_SOURCE), ("main.el", source)):
+                with open(os.path.join(temp_dir, name), 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+            source_path = os.path.join(temp_dir, "main.el")
+            # A directory that does not exist yet, so the cache is always cold.
+            cache_dir = os.path.join(temp_dir, "cache")
+
+            proc = subprocess.run(
+                (
+                    EMACS_BIN,
+                    "--batch",
+                    "--eval", "(setq enable-local-variables :safe)",
+                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(json.dumps(cache_dir)),
+                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                    *extra_eval,
+                    source_path,
+                    "--eval", "(progn (elisp-autofmt-buffer) (write-region nil nil (buffer-file-name) nil 0))",
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            with open(source_path, 'r', encoding='utf-8') as fh:
+                return fh.read(), proc.stderr, proc.returncode
+
+    def test_missing_path_still_formats(self) -> None:
+        """A path that cannot be read must not stop the other definitions loading.
+
+        Returning the cache name for a failed run passed the formatter a file that
+        was never written, which failed the whole run, leaving the buffer as-is.
+        """
+        result, _stderr, returncode = self._run(LOCAL_PACKAGE_USER_TAIL_PARTIAL)
+        self.assertEqual(returncode, 0)
+        # Formatted using `fixture.el', whose cache was generated even though
+        # the entry beside it failed.
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+    def test_missing_program_is_reported(self) -> None:
+        """A program that cannot be spawned must be reported, not signaled.
+
+        Cache generation runs before the handler that protects formatting, so
+        this escaped as an unhandled error with a backtrace, aborting the
+        command (and the save when formatting on save).
+        """
+        _result, stderr, returncode = self._run(
+            LOCAL_PACKAGE_USER_TAIL,
+            ("--eval", '(setq elisp-autofmt-python-bin "/nonexistent/python3")'),
+        )
+        self.assertEqual(returncode, 0)
+        self.assertIn('program not found', stderr)
+        # An unhandled signal prints the failing form, `message' output does not.
+        self.assertNotIn('make-process(', stderr)
 
 
 def global_setup() -> Any:
