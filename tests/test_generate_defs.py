@@ -261,6 +261,13 @@ LOCAL_PACKAGE_USER_TAIL_UNKNOWN = """\
 ;; End:
 """
 
+# A directory listed beside a valid path, "." always exists.
+LOCAL_PACKAGE_USER_TAIL_DIRECTORY = """\
+;; Local Variables:
+;; elisp-autofmt-load-packages-local: ("./fixture.el" ".")
+;; End:
+"""
+
 # The indentation `fixture-indent` declares, only reachable via its definitions.
 LOCAL_PACKAGE_FORMATTED = "(fixture-indent ((a 1))\n    (list a a))"
 
@@ -377,6 +384,21 @@ class LocalPackagePathFailure(unittest.TestCase):
         self.assertEqual(returncode, 0)
         self.assertIn('unable to find library', stderr)
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+    def test_directory_entry_is_reported(self) -> None:
+        """A directory entry must name itself, not crash ``--gen-defs``.
+
+        ``file-exists-p`` is happy with a directory, so the entry reached
+        `--gen-defs` which died opening it with a Python trace-back.
+        """
+        result, stderr, returncode = format_with_fixture(
+            LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_DIRECTORY,
+        )
+        self.assertEqual(returncode, 0)
+        self.assertIn('not a regular file', stderr)
+        self.assertNotIn('Traceback', stderr)
+        self.assertIn('not formatted', stderr)
+        self.assertNotIn(LOCAL_PACKAGE_FORMATTED, result)
 
     def test_missing_program_is_reported(self) -> None:
         """A program that cannot be spawned must be reported, not signaled.
@@ -742,6 +764,48 @@ class CorruptCacheRecovers(unittest.TestCase):
             result, stderr, returncode = emacs_format_file(source_path, cache_dir)
 
         self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+
+class LocalPackagePathVanishes(unittest.TestCase):
+    """A path that goes missing must keep using the cache it already has.
+
+    Checking the path before the cache was consulted discarded a cache from
+    an earlier run, so a renamed or briefly unavailable file re-indented the
+    buffer against definitions it had on disk all along.
+    """
+
+    def test_removed_source_uses_previous_cache(self) -> None:
+        """Deleting the source must not lose its definitions."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            fixture_path = os.path.join(temp_dir, "fixture.el")
+            source_path = os.path.join(temp_dir, "main.el")
+            cache_dir = os.path.join(temp_dir, "cache")
+            source = LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL
+
+            for filepath, text in (
+                    (fixture_path, LOCAL_PACKAGE_SOURCE),
+                    (source_path, source),
+            ):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+            self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+            self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+            os.remove(fixture_path)
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(source)
+
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        # Still reported, using the old definitions is not a silent choice.
+        self.assertIn('unable to find file', stderr)
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
 

@@ -1143,14 +1143,34 @@ if the definitions could not be generated."
 Return the cache name only (no directory) or nil
 if the definitions could not be generated."
   (declare (important-return-value t))
-
   (cond
    ;; A mistyped entry in `elisp-autofmt-load-packages-local' for e.g.
-   ;; Otherwise the missing file is only noticed by `--gen-defs', which reports
-   ;; it as a Python trace-back, once for every format since the cache for a
-   ;; file that isn't there is never up to date.
+   ;; Otherwise the missing file is only noticed by `--gen-defs', which
+   ;; reports it as a Python trace-back.
+   ;;
+   ;; Checked before the cache is consulted so this is reported at all: a
+   ;; missing source has no modification time to make the cache stale, so a
+   ;; complete cache reads as fresh and generating (where this check once
+   ;; lived) is skipped. The cache is still used, a file that is renamed or
+   ;; briefly unavailable keeps formatting against the definitions it
+   ;; already has - only now the entry names itself while doing so.
    ((null (file-exists-p filepath))
     (elisp-autofmt--message-once "elisp-autofmt: unable to find file %s" filepath)
+    (let* ((filename-cache-name-only (elisp-autofmt--cache-api-encode-name-external filepath))
+           (filename-cache-name-full
+            (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
+      (cond
+       ((elisp-autofmt--cache-api-file-is-complete filename-cache-name-full)
+        (elisp-autofmt--message-once "elisp-autofmt: using an out of date cache %s"
+                                     filename-cache-name-full)
+        filename-cache-name-only)
+       (t
+        nil))))
+   ;; A directory passes `file-exists-p', so it reached `--gen-defs',
+   ;; which died opening it with a Python trace-back. Unlikely, still a
+   ;; message naming the entry beats a trace-back naming nothing.
+   ((null (file-regular-p filepath))
+    (elisp-autofmt--message-once "elisp-autofmt: not a regular file %s" filepath)
     nil)
    (t
     (elisp-autofmt--cache-api-ensure
