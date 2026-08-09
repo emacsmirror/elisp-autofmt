@@ -1115,52 +1115,54 @@ if the definitions could not be generated."
 (defun elisp-autofmt--cache-api-cache-update (buffer-directory)
   "Ensure packages are up to date for `current-buffer' in BUFFER-DIRECTORY.
 
-Return a list of cache names (no directory)."
+Return a list of cache names (no directory),
+nil when the built-in definitions are unavailable."
   (declare (important-return-value t))
-  (let ((cache-files (list)))
-    (let ((filename-cache-name-only (elisp-autofmt--cache-api-ensure-cache-for-emacs t)))
-      ;; May fail if the definitions could not be generated.
-      ;; A warning message will have already been displayed.
-      (when filename-cache-name-only
-        (push filename-cache-name-only cache-files)))
-    (let ((package-list-paths (list))
-          (package-list (list)))
+  ;; Unlike the packages below, the built-in definitions are not optional.
+  ;; Without them indentation which depends on them collapses, so the caller
+  ;; skips formatting rather than writing that result back.
+  ;; A warning message will have already been displayed.
+  (let ((filename-cache-name-emacs (elisp-autofmt--cache-api-ensure-cache-for-emacs t)))
+    (when filename-cache-name-emacs
+      (let ((cache-files (list filename-cache-name-emacs))
+            (package-list-paths (list))
+            (package-list (list)))
 
-      (let ((packages elisp-autofmt-load-packages-local))
-        (while packages
-          (let ((var (pop packages)))
-            (cond
-             ((null (stringp var))
-              ;; Unlikely, just a helpful hint to users.
-              (message "elisp-autofmt: skipping non-string feature reference %S" var))
-             ((string-prefix-p "." var)
-              (push var package-list-paths))
-             (t
-              (push var package-list))))))
+        (let ((packages elisp-autofmt-load-packages-local))
+          (while packages
+            (let ((var (pop packages)))
+              (cond
+               ((null (stringp var))
+                ;; Unlikely, just a helpful hint to users.
+                (message "elisp-autofmt: skipping non-string feature reference %S" var))
+               ((string-prefix-p "." var)
+                (push var package-list-paths))
+               (t
+                (push var package-list))))))
 
-      ;; Merge default and any local features into a list.
-      (let ((packages-all (delete-dups package-list)))
-        (dolist (package-id packages-all)
-          (let ((filename-cache-name-only
-                 (elisp-autofmt--cache-api-ensure-cache-for-package package-id t)))
-            ;; May fail if the package could not be loaded.
+        ;; Merge default and any local features into a list.
+        (let ((packages-all (delete-dups package-list)))
+          (dolist (package-id packages-all)
+            (let ((filename-cache-name-only
+                   (elisp-autofmt--cache-api-ensure-cache-for-package package-id t)))
+              ;; May fail if the package could not be loaded.
+              ;; A warning message will have already been displayed.
+              (when filename-cache-name-only
+                (push filename-cache-name-only cache-files)))))
+
+        ;; Ensure external definitions.
+        (dolist (var package-list-paths)
+          ;; Expand instead of stripping the leading ".", which only handled
+          ;; "./" and quietly turned "../" into the buffer's own directory.
+          (let* ((filename (expand-file-name var buffer-directory))
+                 (filename-cache-name-only
+                  (elisp-autofmt--cache-api-ensure-cache-for-filepath filename)))
+            ;; May fail if the definitions could not be generated.
             ;; A warning message will have already been displayed.
             (when filename-cache-name-only
-              (push filename-cache-name-only cache-files)))))
+              (push filename-cache-name-only cache-files))))
 
-      ;; Ensure external definitions.
-      (dolist (var package-list-paths)
-        ;; Expand instead of stripping the leading ".", which only handled
-        ;; "./" and quietly turned "../" into the buffer's own directory.
-        (let* ((filename (expand-file-name var buffer-directory))
-               (filename-cache-name-only
-                (elisp-autofmt--cache-api-ensure-cache-for-filepath filename)))
-          ;; May fail if the definitions could not be generated.
-          ;; A warning message will have already been displayed.
-          (when filename-cache-name-only
-            (push filename-cache-name-only cache-files)))))
-
-    cache-files))
+        cache-files))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -1327,184 +1329,194 @@ Argument IS-INTERACTIVE is set when running interactively."
   (unless assume-file-name
     (setq assume-file-name buffer-file-name))
 
-  (let* ((use-diff-range (and elisp-autofmt-use-diff-range (null fmt-region-range) (null to-file)))
-         (proc-id "elisp-autofmt")
+  ;; Cache files.
+  (let ((cache-defs
+         (cond
+          (elisp-autofmt-use-function-defs
+           (elisp-autofmt--cache-api-cache-update
+            (cond
+             (assume-file-name
+              (file-name-directory assume-file-name))
+             (t
+              ;; In this case, any relative path references
+              ;; from a buffer without a path, uses the default directory.
+              ;; In practice it seems unlikely the kinds of buffers that aren't backed
+              ;; by a file would reference relative tags, nevertheless, there is no need
+              ;; for this operation to fail with an error, see #2.
+              default-directory))))
+          (t
+           nil))))
+    (cond
+     ;; The built-in definitions could not be generated, formatting without
+     ;; them is not a lesser result, it collapses lines that depend on them.
+     ;; Leave the buffer alone instead. Both this and using none at all are
+     ;; nil, so the setting has to be part of the test.
+     ;; A warning message will have already been displayed.
+     ((and elisp-autofmt-use-function-defs (null cache-defs))
+      nil)
+     (t
+      (let* ((use-diff-range
+              (and elisp-autofmt-use-diff-range (null fmt-region-range) (null to-file)))
+             (proc-id "elisp-autofmt")
 
-         ;; Cache files.
-         (cache-defs
+             ;; Optionally
+             (line-range
+              (cond
+               (fmt-region-range
+                ;; Widen, these lines index into the buffer as sent,
+                ;; which is never narrowed, see `elisp-autofmt--call-process'.
+                (save-restriction
+                  (widen)
+                  (let* ((line-beg
+                          (1+ (elisp-autofmt--simple-count-lines
+                               (point-min) (car fmt-region-range))))
+                         (line-end
+                          (+ line-beg
+                             (elisp-autofmt--simple-count-lines
+                              (car fmt-region-range) (cdr fmt-region-range)))))
+                    (cons line-beg line-end))))
+               (t
+                (cons 0 0))))
+
+             (command-with-args
+              (append
+               ;; Python command.
+               (elisp-autofmt--python-commands-or-empty)
+               ;; Main command.
+               (list
+                elisp-autofmt--bin
+                ;; No messages.
+                "--quiet"
+                ;; Don't use the file, use the stdin instead.
+                "--stdin"
+                ;; Use the standard output.
+                "--stdout")
+               (cond
+                (use-diff-range
+                 (list "--use-diff-range"))
+                (t
+                 (list)))
+               (list
+                ;; Follow the 'fill-column' setting.
+                (format "--fmt-fill-column=%d" fill-column)
+                (format "--fmt-empty-lines=%d" elisp-autofmt-empty-line-max)
+                ;; Range is optional, 0:0 is default for the full range.
+                (format "--fmt-line-range=%d:%d" (car line-range) (cdr line-range))
+                (format "--fmt-style=%s" (symbol-name elisp-autofmt-style))
+                (format "--fmt-quoted=%d" (elisp-autofmt--bool-as-int elisp-autofmt-format-quoted))
+
+                (format "--parallel-jobs=%d"
+                        (cond
+                         ((<= (cond
+                               (fmt-region-range
+                                (- (cdr fmt-region-range) (car fmt-region-range)))
+                               (t
+                                (buffer-size)))
+                              elisp-autofmt-parallel-threshold)
+                          -1)
+                         (t
+                          elisp-autofmt-parallel-jobs)))
+
+                ;; Not 0 or 1.
+                "--exit-code=2")
+
+               ;; Optionally read in definitions.
+               (cond
+                ((or elisp-autofmt-use-function-defs elisp-autofmt-use-default-override-defs)
+                 (list
+                  (concat
+                   "--fmt-defs-dir="
+                   (convert-standard-filename (expand-file-name elisp-autofmt-cache-directory)))
+                  (concat
+                   "--fmt-defs="
+                   (mapconcat #'identity
+                              (append
+                               ;; May be nil (skipped).
+                               cache-defs
+                               ;; Optionally
+                               (cond
+                                (elisp-autofmt-use-default-override-defs
+                                 (list (concat elisp-autofmt--base ".overrides.json")))
+                                (t
+                                 (list))))
+                              path-separator))))
+                (t
+                 (list)))))
+             (process-environment (elisp-autofmt--python-env-prepend process-environment)))
+
+        (when elisp-autofmt-debug-extra-info
+          (message "elisp-autofmt: running piped process: %s"
+                   (mapconcat #'identity command-with-args " ")))
+
+        (pcase-let ((`(,exit-code . ,stderr-as-string)
+                     (elisp-autofmt--call-process
+                      proc-id command-with-args (current-buffer) stdout-buffer)))
+
+          ;; Calling the process is completed.
           (cond
-           (elisp-autofmt-use-function-defs
-            (elisp-autofmt--cache-api-cache-update
-             (cond
-              (assume-file-name
-               (file-name-directory assume-file-name))
-              (t
-               ;; In this case, any relative path references
-               ;; from a buffer without a path, uses the default directory.
-               ;; In practice it seems unlikely the kinds of buffers that aren't backed
-               ;; by a file would reference relative tags, nevertheless, there is no need
-               ;; for this operation to fail with an error, see #2.
-               default-directory))))
+           ((or (null (eq exit-code 2)) stderr-as-string)
+            (when stderr-as-string
+              (cond
+               (exit-code
+                (message "elisp-autofmt: error code %S, output\n%s" exit-code stderr-as-string))
+               (t
+                ;; The program could not run, this error will be from emacs (not multi-line)
+                (message "elisp-autofmt: %s" stderr-as-string))))
+
+            ;; A command that could not run has no exit code to report,
+            ;; the reason was messaged above, see `elisp-autofmt--call-process'.
+            (when (and elisp-autofmt-debug-extra-info exit-code)
+              (message "elisp-autofmt: Command %S failed with exit code %S!"
+                       command-with-args
+                       exit-code))
+            nil)
            (t
-            nil)))
-
-         ;; Optionally
-         (line-range
-          (cond
-           (fmt-region-range
-            ;; Widen, these lines index into the buffer as sent,
-            ;; which is never narrowed, see `elisp-autofmt--call-process'.
-            (save-restriction
-              (widen)
-              (let* ((line-beg
-                      (1+ (elisp-autofmt--simple-count-lines (point-min) (car fmt-region-range))))
-                     (line-end
-                      (+ line-beg
-                         (elisp-autofmt--simple-count-lines
-                          (car fmt-region-range) (cdr fmt-region-range)))))
-                (cons line-beg line-end))))
-           (t
-            (cons 0 0))))
-
-         (command-with-args
-          (append
-           ;; Python command.
-           (elisp-autofmt--python-commands-or-empty)
-           ;; Main command.
-           (list
-            elisp-autofmt--bin
-            ;; No messages.
-            "--quiet"
-            ;; Don't use the file, use the stdin instead.
-            "--stdin"
-            ;; Use the standard output.
-            "--stdout")
-           (cond
-            (use-diff-range
-             (list "--use-diff-range"))
-            (t
-             (list)))
-           (list
-            ;; Follow the 'fill-column' setting.
-            (format "--fmt-fill-column=%d" fill-column)
-            (format "--fmt-empty-lines=%d" elisp-autofmt-empty-line-max)
-            ;; Range is optional, 0:0 is default for the full range.
-            (format "--fmt-line-range=%d:%d" (car line-range) (cdr line-range))
-            (format "--fmt-style=%s" (symbol-name elisp-autofmt-style))
-            (format "--fmt-quoted=%d" (elisp-autofmt--bool-as-int elisp-autofmt-format-quoted))
-
-            (format "--parallel-jobs=%d"
-                    (cond
-                     ((<= (cond
-                           (fmt-region-range
-                            (- (cdr fmt-region-range) (car fmt-region-range)))
-                           (t
-                            (buffer-size)))
-                          elisp-autofmt-parallel-threshold)
-                      -1)
-                     (t
-                      elisp-autofmt-parallel-jobs)))
-
-            ;; Not 0 or 1.
-            "--exit-code=2")
-
-           ;; Optionally read in definitions.
-           (cond
-            ((or elisp-autofmt-use-function-defs elisp-autofmt-use-default-override-defs)
-             (list
-              (concat
-               "--fmt-defs-dir="
-               (convert-standard-filename (expand-file-name elisp-autofmt-cache-directory)))
-              (concat
-               "--fmt-defs="
-               (mapconcat #'identity
-                          (append
-                           ;; May be nil (skipped).
-                           cache-defs
-                           ;; Optionally
-                           (cond
-                            (elisp-autofmt-use-default-override-defs
-                             (list (concat elisp-autofmt--base ".overrides.json")))
-                            (t
-                             (list))))
-                          path-separator))))
-            (t
-             (list)))))
-         (process-environment (elisp-autofmt--python-env-prepend process-environment)))
-
-    (when elisp-autofmt-debug-extra-info
-      (message "elisp-autofmt: running piped process: %s"
-               (mapconcat #'identity command-with-args " ")))
-
-    (pcase-let ((`(,exit-code . ,stderr-as-string)
-                 (elisp-autofmt--call-process
-                  proc-id command-with-args (current-buffer) stdout-buffer)))
-
-      ;; Calling the process is completed.
-      (cond
-       ((or (null (eq exit-code 2)) stderr-as-string)
-        (when stderr-as-string
-          (cond
-           (exit-code
-            (message "elisp-autofmt: error code %S, output\n%s" exit-code stderr-as-string))
-           (t
-            ;; The program could not run, this error will be from emacs (not multi-line)
-            (message "elisp-autofmt: %s" stderr-as-string))))
-
-        ;; A command that could not run has no exit code to report,
-        ;; the reason was messaged above, see `elisp-autofmt--call-process'.
-        (when (and elisp-autofmt-debug-extra-info exit-code)
-          (message "elisp-autofmt: Command %S failed with exit code %S!"
-                   command-with-args
-                   exit-code))
-        nil)
-       (t
-        (cond
-         (to-file
-          (with-current-buffer stdout-buffer
-            (write-region (point-min) (point-max) assume-file-name)))
-         (fmt-region-range
-          ;; Widen over the replacement too, not only the region calculation.
-          ;; `stdout-buffer' holds the whole formatted buffer, so replacing
-          ;; the accessible portion with it duplicates the text outside a
-          ;; narrowing restriction.
-          (save-restriction
-            (widen)
-            (let ((changed
-                   (elisp-autofmt--replace-buffer-contents-fmt-region
-                    stdout-buffer (car fmt-region-range) (cdr fmt-region-range))))
-              ;; Even though only a small region changed, use logic that re-writes the buffer.
-              (when changed
-                (elisp-autofmt--replace-region-contents-wrapper
-                 (point-min) (point-max) stdout-buffer is-interactive))
-              (when is-interactive
-                (message "elisp-autofmt: %s"
-                         (cond
-                          (changed
-                           "reformat")
-                          (t
-                           "reformat (unnecessary)")))))))
-         (use-diff-range
-          (let ((diff-range-beg nil)
-                (diff-range-end nil))
-            (with-current-buffer stdout-buffer
-              (goto-char (point-min))
-              ;; Read the first line, then remove it.
-              (let* ((header-eol (pos-eol))
-                     (header (read (buffer-substring (point-min) header-eol))))
-                (setq diff-range-beg (car header))
-                (setq diff-range-end (cdr header))
-                (delete-region (point-min) (1+ header-eol))))
-            (unless (and (eq -1 diff-range-beg) (eq -1 diff-range-end))
+            (cond
+             (to-file
+              (with-current-buffer stdout-buffer
+                (write-region (point-min) (point-max) assume-file-name)))
+             (fmt-region-range
+              ;; Widen over the replacement too, not only the region calculation.
+              ;; `stdout-buffer' holds the whole formatted buffer, so replacing
+              ;; the accessible portion with it duplicates the text outside a
+              ;; narrowing restriction.
+              (save-restriction
+                (widen)
+                (let ((changed
+                       (elisp-autofmt--replace-buffer-contents-fmt-region
+                        stdout-buffer (car fmt-region-range) (cdr fmt-region-range))))
+                  ;; Even though only a small region changed, use logic that re-writes the buffer.
+                  (when changed
+                    (elisp-autofmt--replace-region-contents-wrapper
+                     (point-min) (point-max) stdout-buffer is-interactive))
+                  (when is-interactive
+                    (message "elisp-autofmt: %s"
+                             (cond
+                              (changed
+                               "reformat")
+                              (t
+                               "reformat (unnecessary)")))))))
+             (use-diff-range
+              (let ((diff-range-beg nil)
+                    (diff-range-end nil))
+                (with-current-buffer stdout-buffer
+                  (goto-char (point-min))
+                  ;; Read the first line, then remove it.
+                  (let* ((header-eol (pos-eol))
+                         (header (read (buffer-substring (point-min) header-eol))))
+                    (setq diff-range-beg (car header))
+                    (setq diff-range-end (cdr header))
+                    (delete-region (point-min) (1+ header-eol))))
+                (unless (and (eq -1 diff-range-beg) (eq -1 diff-range-end))
+                  (save-restriction
+                    (widen)
+                    (elisp-autofmt--replace-region-contents-wrapper
+                     diff-range-beg diff-range-end stdout-buffer is-interactive)))))
+             (t
               (save-restriction
                 (widen)
                 (elisp-autofmt--replace-region-contents-wrapper
-                 diff-range-beg diff-range-end stdout-buffer is-interactive)))))
-         (t
-          (save-restriction
-            (widen)
-            (elisp-autofmt--replace-region-contents-wrapper
-             (point-min) (point-max) stdout-buffer is-interactive)))))))))
+                 (point-min) (point-max) stdout-buffer is-interactive))))))))))))
 
 (defun elisp-autofmt--region (fmt-region-range to-file is-interactive &optional assume-file-name)
   "Auto format the current buffer in FMT-REGION-RANGE.

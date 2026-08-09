@@ -604,16 +604,11 @@ class LoadPackagesLocalNonString(unittest.TestCase):
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
 
-# Whitespace normalization needs no definitions, only indenting a known
-# macro does, so this formats with or without a cache.
+# The double space needs no definitions to collapse, so an unchanged result
+# means formatting was skipped rather than that it ran and found nothing.
 UNWRITABLE_SOURCE = """\
 (defun a ()
   (list  1))
-"""
-
-UNWRITABLE_EXPECT = """\
-(defun a ()
-  (list 1))
 """
 
 
@@ -669,15 +664,15 @@ class UpgradeInvalidatesCache(unittest.TestCase):
 
 
 class CacheDirectoryUnwritable(unittest.TestCase):
-    """Formatting must continue when the cache cannot be written.
+    """A cache that cannot be written must report, never signal.
 
-    Definitions only refine the result, a cache directory that cannot be
-    written has to degrade to formatting without them rather than naming a
-    file that was never created.
+    The built-in definitions are not optional, so the buffer is left alone
+    rather than formatted as if they did not exist. What must not happen
+    either way is an unhandled signal, which aborts the save.
     """
 
-    def test_unwritable_cache_still_formats(self) -> None:
-        """A read-only cache directory must not stop the buffer formatting."""
+    def test_unwritable_cache_leaves_buffer(self) -> None:
+        """A read-only cache directory must not signal or rewrite the buffer."""
         if os.name != 'posix':
             self.skipTest('needs POSIX directory permissions')
         if os.geteuid() == 0:
@@ -703,9 +698,11 @@ class CacheDirectoryUnwritable(unittest.TestCase):
         self.assertEqual(returncode, 0)
         # A cache name that was never written reached the formatter.
         self.assertNotIn('Traceback', stderr)
-        self.assertEqual(result, UNWRITABLE_EXPECT)
+        # Formatting without the built-in definitions collapses lines that
+        # depend on them, so the buffer is left as it was.
+        self.assertEqual(result, UNWRITABLE_SOURCE)
 
-    def test_uncreatable_cache_still_formats(self) -> None:
+    def test_uncreatable_cache_does_not_signal(self) -> None:
         """A cache directory that cannot be created must not signal.
 
         The test above pre-creates the directory, so it only covers the write
