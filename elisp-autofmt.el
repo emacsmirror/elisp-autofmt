@@ -434,109 +434,138 @@ Both STDIN-BUFFER and STDOUT-BUFFER can be nil.
 PROC-ID is used as the identifier for this process.
 
 Return a cons cell comprised of the:
-- Exit-code.
+- Exit-code, nil when the command could not be run at all.
 - Standard-error (or nil when none found)."
   (declare (important-return-value t))
-  (cond
-   (elisp-autofmt--workaround-make-proc
-    (elisp-autofmt--with-temp-file temp-file-stderr
-      :prefix (concat proc-id "-")
-      :suffix "-stderr"
+  ;; A command that cannot run is a configuration error rather than something
+  ;; callers can act on, report it through the return value like any other
+  ;; failure. Cache generation especially runs where nothing catches a signal.
+  (condition-case-unless-debug err
+      (cond
+       (elisp-autofmt--workaround-make-proc
+        (elisp-autofmt--with-temp-file temp-file-stderr
+          :prefix (concat proc-id "-")
+          :suffix "-stderr"
 
-      (let ((exit-code
-             (let ((default-process-coding-system elisp-autofmt--process-coding-system))
-               (cond
-                (stdin-buffer
-                 ;; Use the whole `stdin-buffer'
-                 (apply #'call-process-region
-                        (append
-                         (list
-                          ;; No min/max (whole buffer).
-                          nil nil
-                          ;; First argument (program).
-                          (car command-with-args)
-                          ;; Don't delete.
-                          nil
-                          ;; Destination.
-                          (list stdout-buffer temp-file-stderr)
-                          ;; No display.
-                          nil)
-                         ;; Remaining arguments.
-                         (cdr command-with-args))))
-                (t
-                 (apply #'call-process
-                        (append
-                         (list
-                          ;; First argument (command).
-                          (car command-with-args)
-                          ;; No INFILE.
-                          nil
-                          ;; Destination.
-                          (list stdout-buffer temp-file-stderr)
-                          ;; No display.
-                          nil)
-                         ;; Remaining arguments.
-                         (cdr command-with-args)))))))
-            (stderr-as-string
-             (progn
-               (with-temp-buffer
-                 (insert-file-contents temp-file-stderr)
-                 (cond
-                  ((zerop (buffer-size))
-                   nil)
-                  (t
-                   (buffer-string)))))))
-        (cons exit-code stderr-as-string))))
-   (t
-    ;; prevent "Process {proc-id} finished" text.
-    (elisp-autofmt--with-advice ((#'internal-default-process-sentinel :override #'ignore))
-      (let ((sentinel-called 0)
-            (sentinel-called-expect 1)
-            (this-buffer (current-buffer))
-            (stderr-buffer nil)
-            (default-coding
-             (cond
-              ((boundp 'default-buffer-file-coding-system)
-               default-buffer-file-coding-system)
-              (t
-               'utf-8)))
-            (default-process-coding-system elisp-autofmt--process-coding-system))
-        (with-temp-buffer
-          (setq stderr-buffer (current-buffer))
-          (with-current-buffer this-buffer
-            (let ((proc-out
-                   (make-process
-                    :name proc-id
-                    :buffer stdout-buffer
-                    :stderr stderr-buffer
-                    :connection-type 'pipe
-                    :command command-with-args
-                    :coding (cons default-coding default-coding)
-                    :sentinel (lambda (_proc _msg) (incf sentinel-called))))
-                  (proc-err (get-buffer-process stderr-buffer)))
-
-              ;; Unfortunately a separate process is set for the STDERR
-              ;; which uses its own sentinel.
-              ;; Needed to override the "Process .. finished" message.
-              (unless (eq proc-out proc-err)
-                (setq sentinel-called-expect 2)
-                (set-process-sentinel proc-err (lambda (_proc _msg) (incf sentinel-called))))
-
-              (process-send-region proc-out (point-min) (point-max))
-              (process-send-eof proc-out)
-
-              (while (/= sentinel-called sentinel-called-expect)
-                (accept-process-output))
-
-              (let ((exit-code (process-exit-status proc-out))
-                    (stderr-as-string
+          (let ((exit-code
+                 (let ((default-process-coding-system elisp-autofmt--process-coding-system))
+                   (cond
+                    (stdin-buffer
+                     ;; Use the whole `stdin-buffer'
+                     (apply #'call-process-region
+                            (append
+                             (list
+                              ;; No min/max (whole buffer).
+                              nil nil
+                              ;; First argument (program).
+                              (car command-with-args)
+                              ;; Don't delete.
+                              nil
+                              ;; Destination.
+                              (list stdout-buffer temp-file-stderr)
+                              ;; No display.
+                              nil)
+                             ;; Remaining arguments.
+                             (cdr command-with-args))))
+                    (t
+                     (apply #'call-process
+                            (append
+                             (list
+                              ;; First argument (command).
+                              (car command-with-args)
+                              ;; No INFILE.
+                              nil
+                              ;; Destination.
+                              (list stdout-buffer temp-file-stderr)
+                              ;; No display.
+                              nil)
+                             ;; Remaining arguments.
+                             (cdr command-with-args)))))))
+                (stderr-as-string
+                 (progn
+                   (with-temp-buffer
+                     (insert-file-contents temp-file-stderr)
                      (cond
-                      ((zerop (buffer-size stderr-buffer))
+                      ((zerop (buffer-size))
                        nil)
                       (t
-                       (with-current-buffer stderr-buffer
-                         (buffer-string))))))
-                (cons exit-code stderr-as-string))))))))))
+                       (buffer-string)))))))
+            (cons exit-code stderr-as-string))))
+       (t
+        ;; prevent "Process {proc-id} finished" text.
+        (elisp-autofmt--with-advice ((#'internal-default-process-sentinel :override #'ignore))
+          (let ((sentinel-called 0)
+                (sentinel-called-expect 1)
+                (this-buffer (current-buffer))
+                (stderr-buffer nil)
+                (default-coding
+                 (cond
+                  ((boundp 'default-buffer-file-coding-system)
+                   default-buffer-file-coding-system)
+                  (t
+                   'utf-8)))
+                (default-process-coding-system elisp-autofmt--process-coding-system))
+            (with-temp-buffer
+              (setq stderr-buffer (current-buffer))
+              (with-current-buffer this-buffer
+                (let ((proc-out
+                       (make-process
+                        :name proc-id
+                        :buffer stdout-buffer
+                        :stderr stderr-buffer
+                        :connection-type 'pipe
+                        :command command-with-args
+                        :coding (cons default-coding default-coding)
+                        :sentinel (lambda (_proc _msg) (incf sentinel-called))))
+                      (proc-err (get-buffer-process stderr-buffer)))
+
+                  ;; Unfortunately a separate process is set for the STDERR
+                  ;; which uses its own sentinel.
+                  ;; Needed to override the "Process .. finished" message.
+                  (unless (eq proc-out proc-err)
+                    (setq sentinel-called-expect 2)
+                    (set-process-sentinel proc-err (lambda (_proc _msg) (incf sentinel-called))))
+
+                  ;; Only send when there is input. A command taking its input from
+                  ;; arguments (`--gen-defs') never reads `stdin' and may exit before
+                  ;; the send completes, closing the pipe. In practice this only shows
+                  ;; up once the buffer exceeds the pipe capacity (64 KiB on Linux),
+                  ;; smaller writes complete before the command has a chance to exit.
+                  (when stdin-buffer
+                    ;; Widen, a narrowed buffer must still send its whole contents.
+                    ;; The formatted result is written back over the whole buffer
+                    ;; (see the `save-restriction' calls in `elisp-autofmt--region-impl'),
+                    ;; so sending only the accessible portion silently discards
+                    ;; everything outside the restriction. The `call-process-region'
+                    ;; branch passes a nil range which ignores narrowing already.
+                    (save-restriction
+                      (widen)
+                      (process-send-region proc-out (point-min) (point-max)))
+                    (process-send-eof proc-out))
+
+                  (while (/= sentinel-called sentinel-called-expect)
+                    (accept-process-output))
+
+                  (let ((exit-code (process-exit-status proc-out))
+                        (stderr-as-string
+                         (cond
+                          ((zerop (buffer-size stderr-buffer))
+                           nil)
+                          (t
+                           (with-current-buffer stderr-buffer
+                             (buffer-string))))))
+                    (cons exit-code stderr-as-string)))))))))
+    (file-missing
+     (cons nil (format "program not found (%s)" (error-message-string err))))
+    (file-error
+     ;; Typically formatting exiting with an error, closing the `stdin' mid-send.
+     ;; Cache generation reaches this handler too and never sends input, so the
+     ;; message must not name a step which may never have run.
+     ;; Even though the `stderr' will almost always be set,
+     ;; store the error as it may show additional context.
+     (cons nil (format "file error (%s)" (error-message-string err))))
+    (error
+     (cons nil (format "unexpected error (%s)" (error-message-string err))))))
 
 (defun elisp-autofmt--call-checked (command-with-args)
   "Run COMMAND-WITH-ARGS, returning t on success.
@@ -894,22 +923,24 @@ Return the cache name only (no directory)."
          (filename-cache-name-full
           (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
 
-    (when (or (null (file-exists-p filename-cache-name-full))
-              (elisp-autofmt--cache-api-file-is-older filename-cache-name-full filepath))
+    (let ((needs-update
+           (or (null (file-exists-p filename-cache-name-full))
+               (elisp-autofmt--cache-api-file-is-older filename-cache-name-full filepath))))
 
-      (let ((command-with-args
-             (append
-              ;; Python command (or empty to directly execute the script)
-              (elisp-autofmt--python-commands-or-empty)
-              ;; Main command.
-              (list
-               elisp-autofmt--bin
-               "--gen-defs"
-               filepath
-               (expand-file-name filename-cache-name-full))))
-            (process-environment (elisp-autofmt--python-env-prepend process-environment)))
-        (elisp-autofmt--call-checked command-with-args)))
-    filename-cache-name-only))
+      (when needs-update
+        (let ((command-with-args
+               (append
+                ;; Python command (or empty to directly execute the script)
+                (elisp-autofmt--python-commands-or-empty)
+                ;; Main command.
+                (list
+                 elisp-autofmt--bin
+                 "--gen-defs"
+                 filepath
+                 (expand-file-name filename-cache-name-full))))
+              (process-environment (elisp-autofmt--python-env-prepend process-environment)))
+          (elisp-autofmt--call-checked command-with-args)))
+      filename-cache-name-only)))
 
 (defun elisp-autofmt--cache-api-cache-update (buffer-directory)
   "Ensure packages are up to date for `current-buffer' in BUFFER-DIRECTORY.
@@ -946,11 +977,9 @@ Return a list of cache names (no directory)."
             (message "elisp-autofmt: skipping non-string feature reference %S" package-id)))))
 
       ;; Ensure external definitions.
-      (when package-list-paths
-        (while package-list-paths
-          (let ((var (pop package-list-paths)))
-            (let ((filename (file-name-concat buffer-directory (substring var 1))))
-              (push (elisp-autofmt--cache-api-ensure-cache-for-filepath filename) cache-files))))))
+      (dolist (var package-list-paths)
+        (let ((filename (file-name-concat buffer-directory (substring var 1))))
+          (push (elisp-autofmt--cache-api-ensure-cache-for-filepath filename) cache-files))))
 
     cache-files))
 
@@ -1225,18 +1254,8 @@ Argument IS-INTERACTIVE is set when running interactively."
                (mapconcat #'identity command-with-args " ")))
 
     (pcase-let ((`(,exit-code . ,stderr-as-string)
-                 (condition-case-unless-debug err
-                     (elisp-autofmt--call-process
-                      proc-id command-with-args (current-buffer) stdout-buffer)
-                   (file-missing
-                    (cons nil (format "program not found (%s)" (error-message-string err))))
-                   (file-error
-                    ;; Formatting exited with an error, closing the `stdin' during execution.
-                    ;; Even though the `stderr' will almost always be set,
-                    ;; store the error as it may show additional context.
-                    (cons nil (format "sending-input (%s)" (error-message-string err))))
-                   (error
-                    (cons nil (format "unexpected error (%s)" (error-message-string err)))))))
+                 (elisp-autofmt--call-process
+                  proc-id command-with-args (current-buffer) stdout-buffer)))
 
       ;; Calling the process is completed.
       (cond
