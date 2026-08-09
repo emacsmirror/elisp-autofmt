@@ -316,6 +316,71 @@ class LocalPackagePathFailure(unittest.TestCase):
         self.assertNotIn('make-process(', stderr)
 
 
+# Whitespace normalization needs no definitions, only indenting a known
+# macro does, so this formats with or without a cache.
+UNWRITABLE_SOURCE = """\
+(defun a ()
+  (list  1))
+"""
+
+UNWRITABLE_EXPECT = """\
+(defun a ()
+  (list 1))
+"""
+
+
+class CacheDirectoryUnwritable(unittest.TestCase):
+    """Formatting must continue when the cache cannot be written.
+
+    Definitions only refine the result, a cache directory that cannot be
+    written has to degrade to formatting without them rather than naming a
+    file that was never created.
+    """
+
+    def test_unwritable_cache_still_formats(self) -> None:
+        """A read-only cache directory must not stop the buffer formatting."""
+        import json
+
+        if os.name != 'posix':
+            self.skipTest('needs POSIX directory permissions')
+        if os.geteuid() == 0:
+            self.skipTest('root ignores directory permissions')
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(UNWRITABLE_SOURCE)
+
+            cache_dir = os.path.join(temp_dir, "cache")
+            os.mkdir(cache_dir)
+            os.chmod(cache_dir, 0o500)
+            try:
+                proc = subprocess.run(
+                    (
+                        EMACS_BIN,
+                        "--batch",
+                        "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(json.dumps(cache_dir)),
+                        "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                        source_path,
+                        "--eval", "(progn (elisp-autofmt-buffer) (write-region nil nil (buffer-file-name) nil 0))",
+                    ),
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+            finally:
+                # Let `TemporaryDirectory' clean up.
+                os.chmod(cache_dir, 0o700)
+
+            with open(source_path, 'r', encoding='utf-8') as fh:
+                result = fh.read()
+
+        self.assertEqual(proc.returncode, 0)
+        # A cache name that was never written reached the formatter.
+        self.assertNotIn('Traceback', proc.stderr)
+        self.assertEqual(result, UNWRITABLE_EXPECT)
+
+
 def global_setup() -> Any:
     data = None
     # shutil.rmtree(TEMP_LOCAL, ignore_errors=True)
