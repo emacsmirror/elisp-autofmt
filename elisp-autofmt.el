@@ -735,7 +735,7 @@ When INCLUDE-PRIVATE is nil, exclude functions with \"--\" in their names."
 (defun elisp-autofmt--cache-api-generate-for-builtins (filepath)
   "Generate API cache for built-in output at FILEPATH.
 
-Return t when the cache was written."
+Return t, signaling when FILEPATH cannot be written."
   (declare (important-return-value t))
   (with-temp-buffer
     (insert "{\n")
@@ -792,22 +792,16 @@ Return t when the cache was written."
 
     (insert "}\n") ; "functions".
     (insert "}\n")
-    ;; Writing can fail on an unwritable cache directory for e.g.,
-    ;; report it so the caller can format without these definitions.
-    (condition-case-unless-debug err
-        (progn
-          (write-region nil nil filepath nil 0)
-          t)
-      (error
-       (message "elisp-autofmt: unable to write %s (%s)" filepath (error-message-string err))
-       nil))))
+    (write-region nil nil filepath nil 0)
+    t))
 
 (defun elisp-autofmt--cache-api-generate-for-package (filepath package-id skip-require)
   "Generate API cache for PACKAGE-ID at FILEPATH.
 
 When SKIP-REQUIRE is non-nil, the package is not required.
 
-Return t when the cache was written."
+Return t when written, nil when the package could not be loaded,
+signaling when FILEPATH cannot be written."
   (declare (important-return-value t))
   (let ((package-sym (intern package-id)))
     (and (cond
@@ -835,17 +829,8 @@ Return t when the cache was written."
                (delete-region (max block-beg (- (point) 2)) (max block-beg (- (point) 1))))
              (insert "}\n") ; "functions".
              (insert "}\n")
-             ;; Writing can fail on an unwritable cache directory for e.g.,
-             ;; report it so the caller can skip this package.
-             (condition-case-unless-debug err
-                 (progn
-                   (write-region nil nil filepath nil 0)
-                   t)
-               (error
-                (message "elisp-autofmt: unable to write %s (%s)"
-                         filepath
-                         (error-message-string err))
-                nil)))))))
+             (write-region nil nil filepath nil 0)
+             t)))))
 
 (defun elisp-autofmt--gen-builtin-defs ()
   "Generate builtin definitions.
@@ -855,10 +840,9 @@ Writes outputs to `ELISP_AUTOFMT_OUTPUT'."
   (let ((output-path (getenv "ELISP_AUTOFMT_OUTPUT")))
     (unless output-path
       (error "elisp-autofmt: $ELISP_AUTOFMT_OUTPUT was not set for built-ins!"))
-    ;; Error so the caller running this in a batch Emacs sees a non-zero exit,
-    ;; the failure was only reported as a message.
-    (unless (elisp-autofmt--cache-api-generate-for-builtins output-path)
-      (error "elisp-autofmt: unable to write built-ins to %s!" output-path))))
+    ;; A failure to write signals, which a batch Emacs exits non-zero for,
+    ;; this is what tells the caller nothing was written.
+    (elisp-autofmt--cache-api-generate-for-builtins output-path)))
 
 (defun elisp-autofmt--gen-package-defs ()
   "Generate package definitions.
@@ -872,10 +856,41 @@ Writes outputs to environment variable `ELISP_AUTOFMT_OUTPUT'."
       (error "elisp-autofmt: $ELISP_AUTOFMT_OUTPUT was not set for package!"))
     (unless package-id
       (error "elisp-autofmt: $ELISP_AUTOFMT_PACKAGE was not set for package!"))
-    ;; Error so the caller running this in a batch Emacs sees a non-zero exit,
-    ;; the failure was only reported as a message.
+    ;; A failure to write signals, a package that could not be loaded only
+    ;; returns nil, error so a batch Emacs exits non-zero either way.
     (unless (elisp-autofmt--cache-api-generate-for-package output-path package-id nil)
-      (error "elisp-autofmt: unable to write %s to %s!" package-id output-path))))
+      (error "elisp-autofmt: unable to load %s!" package-id))))
+
+(defun elisp-autofmt--cache-api-ensure (filename filename-cache-name-only generate-fn)
+  "Ensure the cache for FILENAME is up to date, generating it when it is not.
+
+FILENAME-CACHE-NAME-ONLY is the cache name (no directory).
+GENERATE-FN is called with the full cache path, returning non-nil on success.
+
+Return FILENAME-CACHE-NAME-ONLY or nil
+if the definitions could not be generated."
+  (declare (important-return-value t))
+  (let ((filename-cache-name-full
+         (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
+
+    ;; On failure nothing was written, returning the name regardless
+    ;; would reference a cache file that does not exist.
+    (when (or
+           ;; Up to date, nothing to generate.
+           (and (file-exists-p filename-cache-name-full)
+                (null (elisp-autofmt--cache-api-file-is-older filename-cache-name-full filename)))
+
+           ;; Generating can fail on an unwritable cache directory, a default
+           ;; package that fails to load or unexpected `load-history' data,
+           ;; so the message must not assert which of them it was.
+           (condition-case-unless-debug err
+               (funcall generate-fn filename-cache-name-full)
+             (error
+              (message "elisp-autofmt: unable to generate %s (%s)"
+                       filename-cache-name-full
+                       (error-message-string err))
+              nil)))
+      filename-cache-name-only)))
 
 (defun elisp-autofmt--cache-api-ensure-cache-for-emacs (use-external-emacs)
   "Ensure cache exists.
@@ -886,42 +901,31 @@ Return the cache name only (no directory) or nil
 if the definitions could not be generated."
   (declare (important-return-value t))
   ;; Emacs binary location `filename'.
-  (let* ((filename (expand-file-name invocation-name invocation-directory))
-         (filename-cache-name-only (elisp-autofmt--cache-api-encode-name filename))
-         (filename-cache-name-full
-          (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
+  (let ((filename (expand-file-name invocation-name invocation-directory)))
+    (elisp-autofmt--cache-api-ensure
+     filename (elisp-autofmt--cache-api-encode-name filename)
+     (lambda (filename-cache-name-full)
+       (cond
+        (use-external-emacs
+         (let ((process-environment
+                (cons
+                 (concat "ELISP_AUTOFMT_OUTPUT=" filename-cache-name-full) process-environment)))
 
-    (let ((needs-update
-           (or (null (file-exists-p filename-cache-name-full))
-               (elisp-autofmt--cache-api-file-is-older filename-cache-name-full filename))))
-
-      ;; On failure nothing was written, returning the name regardless
-      ;; would reference a cache file that does not exist.
-      (when (or (null needs-update)
-                (cond
-                 (use-external-emacs
-                  (let ((process-environment
-                         (cons
-                          (concat
-                           "ELISP_AUTOFMT_OUTPUT=" filename-cache-name-full)
-                          process-environment)))
-
-                    (elisp-autofmt--call-checked
-                     (list
-                      filename
-                      ;; Site files can generate warnings, interfering with the batch operation.
-                      ;; For example a warning about a header not including lexical-binding
-                      ;; will cause the command to fail entirely.
-                      "--no-site-file"
-                      "--no-site-lisp"
-                      "--batch"
-                      "-l"
-                      elisp-autofmt--this-file
-                      "--eval"
-                      "(elisp-autofmt--gen-builtin-defs)"))))
-                 (t
-                  (elisp-autofmt--cache-api-generate-for-builtins filename-cache-name-full))))
-        filename-cache-name-only))))
+           (elisp-autofmt--call-checked
+            (list
+             filename
+             ;; Site files can generate warnings, interfering with the batch operation.
+             ;; For example a warning about a header not including lexical-binding
+             ;; will cause the command to fail entirely.
+             "--no-site-file"
+             "--no-site-lisp"
+             "--batch"
+             "-l"
+             elisp-autofmt--this-file
+             "--eval"
+             "(elisp-autofmt--gen-builtin-defs)"))))
+        (t
+         (elisp-autofmt--cache-api-generate-for-builtins filename-cache-name-full)))))))
 
 (defun elisp-autofmt--cache-api-ensure-cache-for-package (package-id skip-require)
   "Ensure cache for PACKAGE-ID is up to date in CACHE-DIR.
@@ -954,22 +958,11 @@ if the package could not be loaded."
                 nil))))
 
         (when filename
-          (let* ((filename-cache-name-only (elisp-autofmt--cache-api-encode-name filename))
-                 (filename-cache-name-full
-                  (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
-
-            ;; Ensure the cache is newer than it's source.
-            (let ((needs-update
-                   (or (null (file-exists-p filename-cache-name-full))
-                       (elisp-autofmt--cache-api-file-is-older filename-cache-name-full
-                                                               filename))))
-
-              ;; On failure nothing was written, returning the name regardless
-              ;; would reference a cache file that does not exist.
-              (when (or (null needs-update)
-                        (elisp-autofmt--cache-api-generate-for-package
-                         filename-cache-name-full package-id skip-require))
-                filename-cache-name-only))))))))
+          (elisp-autofmt--cache-api-ensure
+           filename (elisp-autofmt--cache-api-encode-name filename)
+           (lambda (filename-cache-name-full)
+             (elisp-autofmt--cache-api-generate-for-package
+              filename-cache-name-full package-id skip-require))))))))
 
 (defun elisp-autofmt--cache-api-ensure-cache-for-filepath (filepath)
   "Generate cache for FILEPATH.
@@ -978,31 +971,21 @@ Return the cache name only (no directory) or nil
 if the definitions could not be generated."
   (declare (important-return-value t))
 
-  (let* ((filename-cache-name-only (elisp-autofmt--cache-api-encode-name-external filepath))
-         (filename-cache-name-full
-          (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
-
-    (let ((needs-update
-           (or (null (file-exists-p filename-cache-name-full))
-               (elisp-autofmt--cache-api-file-is-older filename-cache-name-full filepath))))
-
-      ;; On failure nothing was written, returning the name regardless
-      ;; would reference a cache file that does not exist.
-      (when (or (null needs-update)
-                (let ((command-with-args
-                       (append
-                        ;; Python command (or empty to directly execute the script)
-                        (elisp-autofmt--python-commands-or-empty)
-                        ;; Main command.
-                        (list
-                         elisp-autofmt--bin
-                         "--gen-defs"
-                         filepath
-                         (expand-file-name filename-cache-name-full))))
-                      (process-environment
-                       (elisp-autofmt--python-env-prepend process-environment)))
-                  (elisp-autofmt--call-checked command-with-args)))
-        filename-cache-name-only))))
+  (elisp-autofmt--cache-api-ensure
+   filepath (elisp-autofmt--cache-api-encode-name-external filepath)
+   (lambda (filename-cache-name-full)
+     (let ((command-with-args
+            (append
+             ;; Python command (or empty to directly execute the script)
+             (elisp-autofmt--python-commands-or-empty)
+             ;; Main command.
+             (list
+              elisp-autofmt--bin
+              "--gen-defs"
+              filepath
+              (expand-file-name filename-cache-name-full))))
+           (process-environment (elisp-autofmt--python-env-prepend process-environment)))
+       (elisp-autofmt--call-checked command-with-args)))))
 
 (defun elisp-autofmt--cache-api-cache-update (buffer-directory)
   "Ensure packages are up to date for `current-buffer' in BUFFER-DIRECTORY.
