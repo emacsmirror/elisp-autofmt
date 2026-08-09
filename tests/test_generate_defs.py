@@ -760,6 +760,140 @@ class LocalPackageStaleCacheFallback(unittest.TestCase):
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
 
+# Logs each `--gen-defs` call and fails it, anything else runs for real.
+GEN_DEFS_COUNTING_WRAPPER = """\
+#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "--gen-defs" ]; then
+    echo run >> "{log:s}"
+    exit 1
+  fi
+done
+exec {python:s} "$@"
+"""
+
+
+class PackageLoadedMidSession(unittest.TestCase):
+    """A package loaded after a format must contribute from then on.
+
+    The first format finds nothing loaded and drops the entry. That outcome
+    was memoized against the package file's modification time, which loading
+    the package does not change, so the session that finally had the
+    definitions was refused them - every later format reported the
+    definitions as unavailable and left the buffer alone.
+    """
+
+    PACKAGE_SOURCE = """\
+;;; latepkg.el --- Fixture -*- lexical-binding: t -*-
+(defmacro latepkg-mac (spec &rest body)
+  "Doc."
+  (declare (indent 1))
+  `(progn ,spec ,@body))
+(provide 'latepkg)
+"""
+
+    def test_load_after_first_format_applies(self) -> None:
+        """The second format must use definitions the first did not have."""
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            with open(os.path.join(temp_dir, "latepkg.el"), 'w', encoding='utf-8') as fh:
+                fh.write(self.PACKAGE_SOURCE)
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write("(defun user ()\n  (latepkg-mac ((a 1))\n          (list a a)))\n")
+
+            proc = subprocess.run(
+                (
+                    EMACS_BIN,
+                    "--batch",
+                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
+                        json.dumps(os.path.join(temp_dir, "cache")),
+                    ),
+                    "--eval", "(add-to-list 'load-path {:s})".format(json.dumps(temp_dir)),
+                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                    "--eval", "(setq-default elisp-autofmt-load-packages-local (list \"latepkg\"))",
+                    source_path,
+                    # Format before the package is loaded, load it, format again.
+                    # The second format failing quietly is the defect this
+                    # covers, so its result must not be discarded.
+                    "--eval", "(progn (elisp-autofmt-buffer)"
+                              " (require 'latepkg)"
+                              " (unless (elisp-autofmt-buffer)"
+                              " (error \"the second format did not run\"))"
+                              " (write-region nil nil (buffer-file-name) nil 0))",
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            with open(source_path, 'r', encoding='utf-8') as fh:
+                result = fh.read()
+
+        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        self.assertIn("(latepkg-mac ((a 1))\n    (list a a))", result)
+
+
+class FailedGenerationNotRetried(unittest.TestCase):
+    """Generating must not be retried while the source is unchanged.
+
+    A source that cannot be read stays that way until it is edited, so
+    retrying spawned a sub-process on every save, and once the repeat of
+    the message was suppressed there was nothing to show for the wait.
+    """
+
+    def test_failed_generation_runs_once(self) -> None:
+        """Two formats must only attempt the failing generation once."""
+        if os.name != 'posix':
+            self.skipTest('needs a POSIX shell')
+        import json
+        import sys
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            log_path = os.path.join(temp_dir, "gen-defs.log")
+            wrapper = os.path.join(temp_dir, "python-wrapper")
+            with open(wrapper, 'w', encoding='utf-8') as fh:
+                fh.write(GEN_DEFS_COUNTING_WRAPPER.format(log=log_path, python=sys.executable))
+            os.chmod(wrapper, 0o755)
+
+            source_path = os.path.join(temp_dir, "main.el")
+            for filepath, text in (
+                    (os.path.join(temp_dir, "fixture.el"), LOCAL_PACKAGE_SOURCE),
+                    (source_path, LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL),
+            ):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            proc = subprocess.run(
+                (
+                    EMACS_BIN,
+                    "--batch",
+                    "--eval", "(setq enable-local-variables :safe)",
+                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
+                        json.dumps(os.path.join(temp_dir, "cache")),
+                    ),
+                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                    "--eval", "(setq elisp-autofmt-python-bin {:s})".format(json.dumps(wrapper)),
+                    source_path,
+                    "--eval", "(progn (elisp-autofmt-buffer) (elisp-autofmt-buffer))",
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            with open(log_path, 'r', encoding='utf-8') as fh:
+                runs = fh.read().split()
+
+        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        self.assertEqual(len(runs), 1)
+
+
 class AdvisoryOutputFormats(unittest.TestCase):
     """Advisory output must not throw away a good result.
 

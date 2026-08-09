@@ -726,6 +726,13 @@ command can write advisory output and still succeed."
   (declare (important-return-value t))
   (elisp-autofmt--cache-api-file-is-older-list file-test file-list))
 
+(defun elisp-autofmt--cache-api-file-state (filepath)
+  "Return the state of FILEPATH used to detect it changing.
+
+Nil for a file that isn't there, which is a state in its own right."
+  (declare (important-return-value t))
+  (file-attribute-modification-time (file-attributes filepath)))
+
 (defun elisp-autofmt--cache-api-file-is-complete (filepath)
   "Return t when the cache at FILEPATH was written in full.
 
@@ -1025,14 +1032,59 @@ Writes outputs to environment variable `ELISP_AUTOFMT_OUTPUT'."
     (unless (elisp-autofmt--cache-api-generate-for-package output-path package-id nil)
       (error "elisp-autofmt: unable to load %s!" package-id))))
 
+(defvar elisp-autofmt--cache-api-generate-failed nil
+  "Cache paths mapped to the generating state that failed.
+See `elisp-autofmt--cache-api-generate-is-failed'.")
+
+(defun elisp-autofmt--cache-api-generate-state (filename)
+  "Return the state generating a cache from FILENAME depends on.
+
+The source file's state alone is not enough, a failure can be caused by
+the configuration (`elisp-autofmt-python-bin' naming a missing program
+for e.g.), which the user then corrects with the source untouched, so
+the memo has to see that change to retry."
+  (declare (important-return-value t))
+  (list (elisp-autofmt--cache-api-file-state filename) elisp-autofmt-python-bin))
+
+(defun elisp-autofmt--cache-api-generate-is-failed (filename-cache-name-full filename)
+  "Return t when FILENAME-CACHE-NAME-FULL already failed to generate from FILENAME.
+
+Generating spawns a sub-process for some routes, and a source that could
+not be read stays that way until it is edited, so retrying on every format
+costs a sub-process per save with nothing to show for it.
+
+Only this session is remembered, restarting Emacs retries everything."
+  (declare (important-return-value t))
+  (and elisp-autofmt--cache-api-generate-failed
+       (let ((state
+              (gethash filename-cache-name-full elisp-autofmt--cache-api-generate-failed 'unset)))
+         (and (null (eq state 'unset))
+              (equal state (elisp-autofmt--cache-api-generate-state filename))))))
+
+(defun elisp-autofmt--cache-api-generate-is-failed-set
+    (filename-cache-name-full filename is-generated)
+  "Note whether FILENAME-CACHE-NAME-FULL generated from FILENAME.
+IS-GENERATED is the result of generating it."
+  (declare (important-return-value nil))
+  (unless elisp-autofmt--cache-api-generate-failed
+    (setq elisp-autofmt--cache-api-generate-failed (make-hash-table :test #'equal)))
+  (cond
+   (is-generated
+    (remhash filename-cache-name-full elisp-autofmt--cache-api-generate-failed))
+   (t
+    (puthash
+     filename-cache-name-full
+     (elisp-autofmt--cache-api-generate-state filename)
+     elisp-autofmt--cache-api-generate-failed))))
+
 (defun elisp-autofmt--cache-api-ensure (filename filename-cache-name-only generate-fn)
   "Ensure the cache for FILENAME is up to date, generating it when it is not.
 
 FILENAME-CACHE-NAME-ONLY is the cache name (no directory).
 GENERATE-FN is called with the full cache path, returning non-nil on success.
 
-Return FILENAME-CACHE-NAME-ONLY or nil
-if the definitions could not be generated."
+Return FILENAME-CACHE-NAME-ONLY, which may name a cache that is out of
+date, or nil when there are no definitions to use at all."
   (declare (important-return-value t))
   (let ((filename-cache-name-full
          (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
@@ -1052,21 +1104,38 @@ if the definitions could not be generated."
              elisp-autofmt--bin)))
       filename-cache-name-only)
 
-     ;; Generating can fail on an unwritable cache directory, a default
-     ;; package that fails to load or unexpected `load-history' data,
-     ;; so the message must not assert which of them it was.
-     ((condition-case-unless-debug err
-          (progn
-            ;; Creating the directory fails the same way writing into it
-            ;; does, so it belongs inside this handler. It's only needed
-            ;; when something is about to be written.
-            (elisp-autofmt--cache-api-directory-ensure)
-            (funcall generate-fn filename-cache-name-full))
-        (error
-         (elisp-autofmt--message-once "elisp-autofmt: unable to generate %s (%s)"
-                                      filename-cache-name-full
-                                      (error-message-string err))
-         nil))
+     ((let ((is-generated
+             (cond
+              ;; Generating this already failed and nothing about the source
+              ;; has changed since, so it would only fail the same way.
+              ((elisp-autofmt--cache-api-generate-is-failed filename-cache-name-full filename)
+               nil)
+              (t
+               ;; Generating can fail on an unwritable cache directory, a
+               ;; default package that fails to load or unexpected
+               ;; `load-history' data, so the message must not assert which
+               ;; of them it was.
+               (condition-case-unless-debug err
+                   (progn
+                     ;; Creating the directory fails the same way writing
+                     ;; into it does, so it belongs inside this handler.
+                     ;; It's only needed when something is written.
+                     (elisp-autofmt--cache-api-directory-ensure)
+                     (let ((is-generated (funcall generate-fn filename-cache-name-full)))
+                       ;; Only an attempt that ran to completion is remembered.
+                       ;; A signal is an environment problem (an unwritable
+                       ;; directory, a full disk), which clears with no change
+                       ;; to the source, so memoizing it would refuse to retry
+                       ;; a failure that no longer exists.
+                       (elisp-autofmt--cache-api-generate-is-failed-set
+                        filename-cache-name-full filename is-generated)
+                       is-generated))
+                 (error
+                  (elisp-autofmt--message-once "elisp-autofmt: unable to generate %s (%s)"
+                                               filename-cache-name-full
+                                               (error-message-string err))
+                  nil))))))
+        is-generated)
       filename-cache-name-only)
 
      ;; Regenerating failed but the cache from an earlier run is still there.
