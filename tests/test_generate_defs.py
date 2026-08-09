@@ -657,6 +657,41 @@ class CacheDirectoryUnwritable(unittest.TestCase):
         self.assertNotIn('Traceback', stderr)
         self.assertEqual(result, UNWRITABLE_EXPECT)
 
+    def test_uncreatable_cache_still_formats(self) -> None:
+        """A cache directory that cannot be created must not signal.
+
+        The test above pre-creates the directory, so it only covers the write
+        failing. Creating it ran outside every handler, signaling out of
+        `before-save-hook' with a backtrace and aborting the save.
+        """
+        if os.name != 'posix':
+            self.skipTest('needs POSIX directory permissions')
+        if os.geteuid() == 0:
+            self.skipTest('root ignores directory permissions')
+
+        # Deliberately not honoring `TEMP_LOCAL' as the others do, see above.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(UNWRITABLE_SOURCE)
+
+            parent_dir = os.path.join(temp_dir, "read-only")
+            os.mkdir(parent_dir)
+            os.chmod(parent_dir, 0o500)
+            try:
+                _result, stderr, returncode = emacs_format_file(
+                    source_path,
+                    os.path.join(parent_dir, "cache"),
+                )
+            finally:
+                # Let `TemporaryDirectory' clean up.
+                os.chmod(parent_dir, 0o700)
+
+        self.assertEqual(returncode, 0)
+        self.assertNotIn('Traceback', stderr)
+        # An unhandled signal prints the failing form, `message' output does not.
+        self.assertNotIn('make-directory(', stderr)
+
 
 # A name outside ASCII, which latin-1 can encode as a single byte that is
 # not valid UTF-8, so the reader fails rather than reading the wrong name.

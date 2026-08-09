@@ -985,7 +985,12 @@ if the definitions could not be generated."
            ;; package that fails to load or unexpected `load-history' data,
            ;; so the message must not assert which of them it was.
            (condition-case-unless-debug err
-               (funcall generate-fn filename-cache-name-full)
+               (progn
+                 ;; Creating the directory fails the same way writing into it
+                 ;; does, so it belongs inside this handler. It's only needed
+                 ;; when something is about to be written.
+                 (elisp-autofmt--cache-api-directory-ensure)
+                 (funcall generate-fn filename-cache-name-full))
              (error
               (message "elisp-autofmt: unable to generate %s (%s)"
                        filename-cache-name-full
@@ -1102,7 +1107,6 @@ if the definitions could not be generated."
 
 Return a list of cache names (no directory)."
   (declare (important-return-value t))
-  (elisp-autofmt--cache-api-directory-ensure)
   (let ((cache-files (list)))
     (let ((filename-cache-name-only (elisp-autofmt--cache-api-ensure-cache-for-emacs t)))
       ;; May fail if the definitions could not be generated.
