@@ -554,6 +554,137 @@ class CompareFileInPlace(unittest.TestCase):
         self.assertEqual(result, b'(foo "bar\rbaz")' + self._NL)
 
 
+# The middle definition is mis-indented, the two either side are already
+# canonical, so the whole file formats to `NARROW_EXPECT_BUFFER'.
+NARROW_SOURCE_BUFFER = """\
+(defun keep-me-before ()
+  (list 1))
+(defun target ()
+  (list  1  2))
+(defun keep-me-after ()
+  (list 3))
+"""
+
+NARROW_EXPECT_BUFFER = """\
+(defun keep-me-before ()
+  (list 1))
+(defun target ()
+  (list 1 2))
+(defun keep-me-after ()
+  (list 3))
+"""
+
+# All three mis-indented, so the region test can tell which one was formatted.
+NARROW_SOURCE_REGION = """\
+(defun one ()
+  (list  1))
+(defun two ()
+  (list  2))
+(defun three ()
+  (list  3))
+"""
+
+# Only `two' is in the formatted region, the others keep their extra space.
+NARROW_EXPECT_REGION = """\
+(defun one ()
+  (list  1))
+(defun two ()
+  (list 2))
+(defun three ()
+  (list  3))
+"""
+
+
+class NarrowedBuffer(unittest.TestCase):
+    """Formatting must not destroy text outside a narrowing restriction.
+
+    The formatted result is written back over the whole buffer, so the buffer
+    has to be sent widened. Sending only the accessible portion left the
+    replacement spanning text that was never formatted, deleting it.
+    """
+
+    @staticmethod
+    def _run(
+            source: str,
+            narrow_lines: tuple[int, int],
+            action: str,
+            undo: bool,
+            region_lines: tuple[int, int] = (0, 0),
+    ) -> tuple[str, str]:
+        """Narrow to NARROW_LINES (zero based, end exclusive) then evaluate ACTION."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_DIR_OVERRIDE:
+                os.makedirs(TEMP_DIR_OVERRIDE, exist_ok=True)
+                temp_dir = TEMP_DIR_OVERRIDE
+
+            filepath = os.path.join(temp_dir, 'narrow_test.el')
+            with open(filepath, 'w', encoding='utf-8') as fh:
+                fh.write(source)
+
+            cmd = (
+                EMACS_BIN,
+                "--batch",
+                "-l", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                filepath,
+                "--eval", (
+                    "(progn"
+                    "(setq buffer-undo-list {:s})"
+                    # Definitions make no difference here, skip generating the cache.
+                    "(setq elisp-autofmt-use-function-defs nil)"
+                    # Resolve the positions before narrowing so they are absolute.
+                    "(let ((pos (lambda (line)"
+                    "(save-excursion (goto-char (point-min)) (forward-line line) (point)))))"
+                    "(let ((narrow-beg (funcall pos {:d})) (narrow-end (funcall pos {:d}))"
+                    "(region-beg (funcall pos {:d})) (region-end (funcall pos {:d})))"
+                    "(narrow-to-region narrow-beg narrow-end)"
+                    "{:s}"
+                    "(widen)"
+                    "(write-region nil nil (buffer-file-name) nil 0))))"
+                ).format(
+                    # An undo list of t disables undo, taking the `erase-buffer' path.
+                    'nil' if undo else 't',
+                    narrow_lines[0], narrow_lines[1],
+                    region_lines[0], region_lines[1],
+                    action,
+                ),
+            )
+            # Not `check', a failure is reported by the `stderr' assertion.
+            proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+            with open(filepath, 'r', encoding='utf-8') as fh:
+                return fh.read(), proc.stderr
+
+    def test_buffer_undo_disabled(self) -> None:
+        """The `erase-buffer' path must not drop text outside the restriction."""
+        result, stderr = self._run(
+            NARROW_SOURCE_BUFFER, (2, 4), '(elisp-autofmt-buffer)', undo=False,
+        )
+        self.assertEqual(stderr, '')
+        self.assertEqual(result, NARROW_EXPECT_BUFFER)
+
+    def test_buffer_undo_enabled(self) -> None:
+        """The `replace-region-contents' path must not drop it either."""
+        result, stderr = self._run(
+            NARROW_SOURCE_BUFFER, (2, 4), '(elisp-autofmt-buffer)', undo=True,
+        )
+        self.assertEqual(stderr, '')
+        self.assertEqual(result, NARROW_EXPECT_BUFFER)
+
+    def test_region_line_range(self) -> None:
+        """Region lines index into the widened buffer, not the restriction.
+
+        Narrowed to the last two definitions and formatting only the middle one,
+        line numbers counted from the restriction instead of the start of the
+        buffer select the wrong lines, formatting a definition the caller did
+        not ask for.
+        """
+        result, stderr = self._run(
+            NARROW_SOURCE_REGION, (2, 6), '(elisp-autofmt-region region-beg region-end)',
+            undo=True, region_lines=(2, 4),
+        )
+        self.assertEqual(stderr, '')
+        self.assertEqual(result, NARROW_EXPECT_REGION)
+
+
 class GenDefsNullHints(unittest.TestCase):
     """Regression tests for the hints of a definition that declares none.
 

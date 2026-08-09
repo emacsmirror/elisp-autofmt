@@ -1173,13 +1173,17 @@ Argument IS-INTERACTIVE is set when running interactively."
          (line-range
           (cond
            (fmt-region-range
-            (let* ((line-beg
-                    (1+ (elisp-autofmt--simple-count-lines (point-min) (car fmt-region-range))))
-                   (line-end
-                    (+ line-beg
-                       (elisp-autofmt--simple-count-lines
-                        (car fmt-region-range) (cdr fmt-region-range)))))
-              (cons line-beg line-end)))
+            ;; Widen, these lines index into the buffer as sent,
+            ;; which is never narrowed, see `elisp-autofmt--call-process'.
+            (save-restriction
+              (widen)
+              (let* ((line-beg
+                      (1+ (elisp-autofmt--simple-count-lines (point-min) (car fmt-region-range))))
+                     (line-end
+                      (+ line-beg
+                         (elisp-autofmt--simple-count-lines
+                          (car fmt-region-range) (cdr fmt-region-range)))))
+                (cons line-beg line-end))))
            (t
             (cons 0 0))))
 
@@ -1279,22 +1283,26 @@ Argument IS-INTERACTIVE is set when running interactively."
           (with-current-buffer stdout-buffer
             (write-region (point-min) (point-max) assume-file-name)))
          (fmt-region-range
-          (let ((changed
-                 (save-restriction
-                   (widen)
+          ;; Widen over the replacement too, not only the region calculation.
+          ;; `stdout-buffer' holds the whole formatted buffer, so replacing
+          ;; the accessible portion with it duplicates the text outside a
+          ;; narrowing restriction.
+          (save-restriction
+            (widen)
+            (let ((changed
                    (elisp-autofmt--replace-buffer-contents-fmt-region
-                    stdout-buffer (car fmt-region-range) (cdr fmt-region-range)))))
-            ;; Even though only a small region changed, use logic that re-writes the buffer.
-            (when changed
-              (elisp-autofmt--replace-region-contents-wrapper
-               (point-min) (point-max) stdout-buffer is-interactive))
-            (when is-interactive
-              (message "elisp-autofmt: %s"
-                       (cond
-                        (changed
-                         "reformat")
-                        (t
-                         "reformat (unnecessary)"))))))
+                    stdout-buffer (car fmt-region-range) (cdr fmt-region-range))))
+              ;; Even though only a small region changed, use logic that re-writes the buffer.
+              (when changed
+                (elisp-autofmt--replace-region-contents-wrapper
+                 (point-min) (point-max) stdout-buffer is-interactive))
+              (when is-interactive
+                (message "elisp-autofmt: %s"
+                         (cond
+                          (changed
+                           "reformat")
+                          (t
+                           "reformat (unnecessary)")))))))
          (use-diff-range
           (let ((diff-range-beg nil)
                 (diff-range-end nil))
