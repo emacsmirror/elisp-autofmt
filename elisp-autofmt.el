@@ -1052,7 +1052,9 @@ Return a list of cache names (no directory)."
 
       ;; Ensure external definitions.
       (dolist (var package-list-paths)
-        (let* ((filename (file-name-concat buffer-directory (substring var 1)))
+        ;; Expand instead of stripping the leading ".", which only handled
+        ;; "./" and quietly turned "../" into the buffer's own directory.
+        (let* ((filename (expand-file-name var buffer-directory))
                (filename-cache-name-only
                 (elisp-autofmt--cache-api-ensure-cache-for-filepath filename)))
           ;; May fail if the definitions could not be generated.

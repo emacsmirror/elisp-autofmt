@@ -187,6 +187,13 @@ LOCAL_PACKAGE_USER_TAIL_PARTIAL = """\
 ;; End:
 """
 
+# A parent relative path, the doc-string sanctions any path beginning with ".".
+LOCAL_PACKAGE_USER_TAIL_PARENT = """\
+;; Local Variables:
+;; elisp-autofmt-load-packages-local: ("../fixture.el")
+;; End:
+"""
+
 # A package name that is not on the `load-path', beside a valid path.
 LOCAL_PACKAGE_USER_TAIL_UNKNOWN = """\
 ;; Local Variables:
@@ -326,6 +333,42 @@ class LocalPackagePathFailure(unittest.TestCase):
         self.assertIn('program not found', stderr)
         # An unhandled signal prints the failing form, `message' output does not.
         self.assertNotIn('make-process(', stderr)
+
+
+class LocalPackagePathParentRelative(unittest.TestCase):
+    """A parent relative path must resolve to the parent directory.
+
+    Only the leading "." was stripped, so "../fixture.el" became
+    "./fixture.el" and resolved to the buffer's own directory. Generating
+    its cache then failed and the entry was silently dropped - or a
+    same-named file in the buffer's directory was used, with no message.
+    """
+
+    def test_parent_relative_path_formats(self) -> None:
+        """The macro defined one directory up must still be found."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            sub_dir = os.path.join(temp_dir, "sub")
+            os.makedirs(sub_dir, exist_ok=True)
+
+            source_path = os.path.join(sub_dir, "main.el")
+            for filepath, text in (
+                    (os.path.join(temp_dir, "fixture.el"), LOCAL_PACKAGE_SOURCE),
+                    (source_path, LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_PARENT),
+            ):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            result, stderr, returncode = emacs_format_file(
+                source_path,
+                # A directory that does not exist yet, so the cache is always cold.
+                os.path.join(temp_dir, "cache"),
+            )
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
 
 class LoadPackagesLocalNonString(unittest.TestCase):
