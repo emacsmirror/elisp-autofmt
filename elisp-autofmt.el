@@ -1131,29 +1131,25 @@ nil when the built-in definitions are unavailable."
                (t
                 (push var package-list))))))
 
+        ;; Either of these may fail, only refining the result unlike the
+        ;; built-in definitions above, so the entry is dropped at the end
+        ;; instead of stopping the format.
+        ;; A warning message will have already been displayed.
+
         ;; Merge default and any local features into a list.
         (let ((packages-all (delete-dups package-list)))
           (dolist (package-id packages-all)
-            (let ((filename-cache-name-only
-                   (elisp-autofmt--cache-api-ensure-cache-for-package package-id t)))
-              ;; May fail if the package could not be loaded.
-              ;; A warning message will have already been displayed.
-              (when filename-cache-name-only
-                (push filename-cache-name-only cache-files)))))
+            (push (elisp-autofmt--cache-api-ensure-cache-for-package package-id t) cache-files)))
 
         ;; Ensure external definitions.
         (dolist (var package-list-paths)
           ;; Expand instead of stripping the leading ".", which only handled
           ;; "./" and quietly turned "../" into the buffer's own directory.
-          (let* ((filename (expand-file-name var buffer-directory))
-                 (filename-cache-name-only
-                  (elisp-autofmt--cache-api-ensure-cache-for-filepath filename)))
-            ;; May fail if the definitions could not be generated.
-            ;; A warning message will have already been displayed.
-            (when filename-cache-name-only
-              (push filename-cache-name-only cache-files))))
+          (push (elisp-autofmt--cache-api-ensure-cache-for-filepath
+                 (expand-file-name var buffer-directory))
+                cache-files))
 
-        cache-files))))
+        (delq nil cache-files)))))
 
 
 ;; ---------------------------------------------------------------------------
