@@ -554,6 +554,121 @@ class CompareFileInPlace(unittest.TestCase):
         self.assertEqual(result, b'(foo "bar\rbaz")' + self._NL)
 
 
+class GenDefsNullHints(unittest.TestCase):
+    """Regression tests for the hints of a definition that declares none.
+
+    Two generators write definitions and they spell this case differently:
+    ``--gen-defs`` (used for files that can't be loaded into Emacs) writes ``null``,
+    the Emacs side cache writes ``{}``. Both mean "no hints" so the reader must
+    accept either.
+    """
+
+    # A definition with no `declare` and one with `(declare (indent 1))`.
+    _SOURCE_DEFS = (
+        ';;; fixture.el --- Fixture -*- lexical-binding: t -*-\n'
+        '(defun fixture-plain (a b)\n'
+        '  "Doc."\n'
+        '  (list a b))\n'
+        '(defmacro fixture-indent (spec &rest body)\n'
+        '  "Doc."\n'
+        '  (declare (indent 1))\n'
+        '  `(progn ,spec ,@body))\n'
+        "(provide 'fixture)\n"
+    )
+
+    # Uses the macro above, the body only indents by 2 when the hint is known.
+    _SOURCE_USING_MACRO = (
+        '(defun user ()\n'
+        '  (fixture-indent ((a 1))\n'
+        '    (fixture-plain a a)))\n'
+    )
+
+    @staticmethod
+    def _gen_defs(source: str) -> dict[str, object]:
+        """Run ``--gen-defs`` over SOURCE, returning its "functions" table."""
+        import json
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = os.path.join(temp_dir, 'fixture.el')
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(source)
+            output_path = os.path.join(temp_dir, 'fixture.json')
+            subprocess.check_call((
+                sys.executable,
+                os.path.join(BASE_DIR, 'elisp-autofmt.py'),
+                '--gen-defs',
+                source_path,
+                output_path,
+            ))
+            with open(output_path, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+        assert isinstance(data, dict)
+        functions = data['functions']
+        assert isinstance(functions, dict)
+        return functions
+
+    @staticmethod
+    def _format_with_defs(source: str, functions: dict[str, object]) -> tuple[str, str]:
+        """Format SOURCE using FUNCTIONS as its definitions, returning the text & ``stderr``."""
+        import json
+        with tempfile.TemporaryDirectory() as temp_dir:
+            defs_name = 'defs.json'
+            with open(os.path.join(temp_dir, defs_name), 'w', encoding='utf-8') as fh:
+                json.dump({'functions': functions}, fh)
+            source_path = os.path.join(temp_dir, 'input.el')
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(source)
+            proc = subprocess.run(
+                (
+                    sys.executable,
+                    os.path.join(BASE_DIR, 'elisp-autofmt.py'),
+                    '--fmt-defs-dir', temp_dir,
+                    '--fmt-defs', defs_name,
+                    '--quiet',
+                    source_path,
+                ),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            with open(source_path, 'r', encoding='utf-8') as fh:
+                return fh.read(), proc.stderr
+
+    def test_gen_defs_writes_null(self) -> None:
+        """Pin the spelling ``--gen-defs`` uses for a definition without hints.
+        Switching the writer to ``{}`` is fine, but must be a deliberate edit here
+        rather than a silent divergence from the Emacs side cache."""
+        functions = self._gen_defs(self._SOURCE_DEFS)
+        # The 0/0 is not the real arity, `parse_local_defs` only tracks the
+        # `&rest` / `&optional` break point (see its docstring).
+        self.assertEqual(functions['fixture-plain'], ['func', 0, 0, None])
+        self.assertEqual(functions['fixture-indent'], ['macro', 1, 'many', {'indent': 1}])
+
+    def test_null_hints_accepted(self) -> None:
+        """Null hints must be read as "no hints", not rejected. Validation used to
+        warn ``expected a dict, got 'NoneType'`` for every such definition, and any
+        ``stderr`` makes ``elisp-autofmt.el`` treat the run as a failure, leaving
+        the buffer unformatted while still reporting success."""
+        def functions_for(hints_plain: object, hints_indent: object) -> dict[str, object]:
+            return {
+                'fixture-plain': ['func', 0, 0, hints_plain],
+                'fixture-indent': ['macro', 1, 'many', hints_indent],
+            }
+
+        result_null, stderr_null = self._format_with_defs(
+            self._SOURCE_USING_MACRO, functions_for(None, {'indent': 1}))
+        self.assertEqual(stderr_null, '')
+        result_dict, stderr_dict = self._format_with_defs(
+            self._SOURCE_USING_MACRO, functions_for({}, {'indent': 1}))
+        self.assertEqual(stderr_dict, '')
+        self.assertEqual(result_null, result_dict)
+
+        # Dropping the `indent` hint changes the result, so the comparison above
+        # is not between two runs that both ignored the definitions.
+        result_no_hint, _stderr = self._format_with_defs(
+            self._SOURCE_USING_MACRO, functions_for(None, None))
+        self.assertNotEqual(result_null, result_no_hint)
+
+
 class DiffRangeCalc(unittest.TestCase):
     """Direct tests for ``diff_range_calc`` (the range used by ``--use-diff-range``)."""
 

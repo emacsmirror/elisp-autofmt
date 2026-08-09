@@ -923,6 +923,11 @@ class FmtDefs:
 
     @staticmethod
     def _validate_hints(hints: Any, filepath: str, context: str) -> None:
+        # Null is a definition without hints, written by `--gen-defs` for anything
+        # that declares none. The Emacs cache generator writes an empty dictionary
+        # for the same case, both spellings must be accepted.
+        if hints is None:
+            return
         if not isinstance(hints, dict):
             FmtDefs._warn_json(filepath, context, 'expected a dict, got {!r}'.format(type(hints).__name__))
             return
