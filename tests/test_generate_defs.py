@@ -268,6 +268,14 @@ LOCAL_PACKAGE_USER_TAIL_DIRECTORY = """\
 ;; End:
 """
 
+# A package on the `load-path` this Emacs never loads, beside a valid path.
+# `ert` is the readme's own example and a batch Emacs has no reason to load it.
+LOCAL_PACKAGE_USER_TAIL_UNLOADED = """\
+;; Local Variables:
+;; elisp-autofmt-load-packages-local: ("./fixture.el" "ert")
+;; End:
+"""
+
 # The indentation `fixture-indent` declares, only reachable via its definitions.
 LOCAL_PACKAGE_FORMATTED = "(fixture-indent ((a 1))\n    (list a a))"
 
@@ -343,23 +351,67 @@ class LocalPackagePathColdCache(unittest.TestCase):
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
 
-class LocalPackagePathFailure(unittest.TestCase):
-    """An entry whose definitions cannot be generated must not break formatting.
+class LocalPackageNotLoaded(unittest.TestCase):
+    """A package this Emacs never loaded must be reported, not stop the format.
 
-    Generating the cache for a path runs ``--gen-defs``. When that fails there is
-    no cache file, so the name must not be passed on to the formatter, and a
-    program that cannot be spawned at all must be reported rather than signaled.
+    Formatting never requires a package, so its definitions are only there when
+    the session happens to have loaded it. That makes "not loaded" the usual
+    outcome for a name the user lists rather than a failure - a batch Emacs
+    loads almost nothing, so treating it as one leaves such a buffer
+    unformatted for good.
+
+    A name that is not on the ``load-path`` at all is the same outcome with
+    a different report, this Emacs has no definitions to offer either way.
+    A local path is the opposite case, see `LocalPackagePathFailure`.
     """
 
-    def test_missing_path_still_formats(self) -> None:
-        """A path that cannot be read must not stop the other definitions loading.
+    def test_unloaded_package_still_formats(self) -> None:
+        """An unloaded package must be reported while the other entries apply."""
+        result, stderr, returncode = format_with_fixture(
+            LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_UNLOADED,
+        )
+        self.assertEqual(returncode, 0)
+        # Named, so the absent definitions are not a silent difference.
+        self.assertIn('no definitions loaded for ert', stderr)
+        self.assertNotIn('not formatted', stderr)
+        # Formatted using `fixture.el`, whose definitions were unaffected.
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
-        Returning the cache name for a failed run passed the formatter a file that
-        was never written, which failed the whole run, leaving the buffer as-is.
+    def test_unknown_package_still_formats(self) -> None:
+        """A package that is not on the ``load-path`` must not stop the format.
 
-        The path is also checked before running ``--gen-defs``, which reported
-        it as a Python trace-back, on every format since the cache for a file
-        that isn't there is never up to date.
+        ``find-library-name`` signals for an unknown name, which escaped as an
+        unhandled error. Treating it as a failure was no better: a shared
+        directory local can name a package only some machines have installed,
+        which left every buffer in the project unformatted on the machines
+        without it.
+        """
+        result, stderr, returncode = format_with_fixture(
+            LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_UNKNOWN,
+        )
+        self.assertEqual(returncode, 0)
+        self.assertIn('unable to find library', stderr)
+        self.assertNotIn('not formatted', stderr)
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+
+class LocalPackagePathFailure(unittest.TestCase):
+    """An entry whose definitions cannot be provided must stop the format.
+
+    Formatting without them collapses the lines depending on them and saves
+    that, which is the same harm missing built-in definitions cause, so the
+    buffer is left alone. What must never happen is a signal, nor a cache
+    name passed on for a file that was never written.
+
+    An entry with an out of date cache is not this case, that still counts
+    as available - see `LocalPackageStaleCacheFallback`.
+    """
+
+    def test_missing_path_leaves_buffer(self) -> None:
+        """A path that cannot be read must be reported and the buffer left alone.
+
+        Returning the cache name for a failed run passed the formatter a file
+        that was never written, which failed the whole run with a trace-back.
         """
         result, stderr, returncode = format_with_fixture(
             LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_PARTIAL,
@@ -368,22 +420,9 @@ class LocalPackagePathFailure(unittest.TestCase):
         # The entry that is not there names itself, instead of a trace-back.
         self.assertIn('unable to find file', stderr)
         self.assertNotIn('Traceback', stderr)
-        # Formatted using `fixture.el`, whose cache was generated even though
-        # the entry beside it failed.
-        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
-
-    def test_unknown_package_still_formats(self) -> None:
-        """A package that is not on the ``load-path`` must be reported, not signaled.
-
-        ``find-library-name`` signals for an unknown name, which escaped as an
-        unhandled error, the same symptom a missing path used to produce.
-        """
-        result, stderr, returncode = format_with_fixture(
-            LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_UNKNOWN,
-        )
-        self.assertEqual(returncode, 0)
-        self.assertIn('unable to find library', stderr)
-        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+        self.assertIn('not formatted', stderr)
+        # Left as it was, rather than re-indented without those definitions.
+        self.assertNotIn(LOCAL_PACKAGE_FORMATTED, result)
 
     def test_directory_entry_is_reported(self) -> None:
         """A directory entry must name itself, not crash ``--gen-defs``.

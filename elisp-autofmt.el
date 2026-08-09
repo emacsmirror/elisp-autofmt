@@ -1119,8 +1119,9 @@ if the definitions could not be generated."
 The package is never required, so its definitions are only available
 when this Emacs has loaded it.
 
-Return the cache name only (no directory) or nil
-if the definitions could not be generated."
+Return the cache name only (no directory), the symbol `not-loaded' when
+this Emacs cannot offer the package's definitions (never loaded, or not
+found at all), or nil if the definitions could not be generated."
   (declare (important-return-value t))
   (let ((filename
          ;; Signals when the library isn't on the `load-path', a mistyped
@@ -1131,11 +1132,30 @@ if the definitions could not be generated."
             (elisp-autofmt--message-once "elisp-autofmt: unable to find library %s" package-id)
             nil))))
 
-    (when filename
+    (cond
+     ;; Not on the `load-path' at all: the same outcome as a package the
+     ;; session never loaded, there are no definitions to offer. A shared
+     ;; directory local can name a package only some machines have
+     ;; installed, so treating this as a failure would disable formatting
+     ;; for the whole project on the machines without it.
+     ((null filename)
+      'not-loaded)
+     ;; Nothing to generate for a package the session never loaded, which
+     ;; formatting will not do itself, so this is the usual outcome for a
+     ;; package the user names and not a failure to report as one.
+     ;;
+     ;; Decided before the failure memo can be consulted on purpose: the
+     ;; memo keys on the file's state, which loading the package does not
+     ;; change, so a memoized "not loaded" would refuse the package for
+     ;; the rest of the session after it *is* loaded.
+     ((null (file-loadhist-lookup package-id))
+      (elisp-autofmt--message-once "elisp-autofmt: no definitions loaded for %s" package-id)
+      'not-loaded)
+     (t
       (elisp-autofmt--cache-api-ensure
        filename (elisp-autofmt--cache-api-encode-name filename)
        (lambda (filename-cache-name-full)
-         (elisp-autofmt--cache-api-generate-for-package filename-cache-name-full package-id t))))))
+         (elisp-autofmt--cache-api-generate-for-package filename-cache-name-full package-id t)))))))
 
 (defun elisp-autofmt--cache-api-ensure-cache-for-filepath (filepath)
   "Generate cache for FILEPATH.
@@ -1233,15 +1253,22 @@ nil when the built-in definitions are unavailable."
                (t
                 (push var package-list))))))
 
-        ;; Either of these may fail, only refining the result unlike the
-        ;; built-in definitions above, so the entry is dropped at the end
-        ;; instead of stopping the format.
+        ;; Either of these may fail, leaving a nil in the list.
         ;; A warning message will have already been displayed.
 
         ;; Merge default and any local features into a list.
         (let ((packages-all (delete-dups package-list)))
           (dolist (package-id packages-all)
-            (push (elisp-autofmt--cache-api-ensure-cache-for-package package-id) cache-files)))
+            (let ((cache-file (elisp-autofmt--cache-api-ensure-cache-for-package package-id)))
+              ;; A package this Emacs cannot offer (never loaded, or not
+              ;; installed at all) has nothing to contribute and says so,
+              ;; drop it instead of stopping the format. Naming one is no
+              ;; guarantee the session has it, a batch Emacs loads almost
+              ;; nothing and a shared directory local reaches machines with
+              ;; other packages installed, so treating this as a failure
+              ;; would leave such a buffer unformatted for good.
+              (unless (eq cache-file 'not-loaded)
+                (push cache-file cache-files)))))
 
         ;; Ensure external definitions.
         (dolist (var package-list-paths)
@@ -1251,7 +1278,14 @@ nil when the built-in definitions are unavailable."
                  (expand-file-name var buffer-directory))
                 cache-files))
 
-        (delq nil cache-files)))))
+        ;; A source the user named which could not be read at all is not a
+        ;; lesser result, formatting collapses the lines depending on it and
+        ;; saves that, so leave the buffer alone the way missing built-in
+        ;; definitions do. An out of date cache still counts as available,
+        ;; see `elisp-autofmt--cache-api-ensure'. A package the session never
+        ;; loaded was dropped above and does not reach this.
+        (unless (memq nil cache-files)
+          cache-files)))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -1439,15 +1473,15 @@ Argument IS-INTERACTIVE is set when running interactively."
           (t
            nil))))
     (cond
-     ;; The built-in definitions could not be generated, formatting without
-     ;; them is not a lesser result, it collapses lines that depend on them.
-     ;; Leave the buffer alone instead. Both this and using none at all are
-     ;; nil, so the setting has to be part of the test.
+     ;; Definitions the buffer needs could not be provided, and formatting
+     ;; without them is not a lesser result, it collapses lines that depend on
+     ;; them. Leave it alone. Both this and using none at all are nil, so the
+     ;; setting has to be part of the test.
      ;;
      ;; Report every time, the cause above is only shown once and a buffer
      ;; which quietly stops formatting is worse than a repeat.
      ((and elisp-autofmt-use-function-defs (null cache-defs))
-      (message "elisp-autofmt: not formatted, built-in definitions unavailable")
+      (message "elisp-autofmt: not formatted, definitions unavailable")
       nil)
      (t
       (let* ((use-diff-range

@@ -200,7 +200,7 @@ Customization (API Definitions)
 
      The definitions come from the packages this Emacs has loaded,
      formatting a file never loads one itself.
-     A package that is not loaded contributes no definitions and is reported.
+     A package that is not loaded (or not installed) contributes no definitions and is reported.
    - Paths relative to the current file (any string starting with a ``.``),
      e.g. ``"./multi-file-package.el"``.
 
