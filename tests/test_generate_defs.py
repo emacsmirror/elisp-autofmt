@@ -349,11 +349,18 @@ class LocalPackagePathFailure(unittest.TestCase):
 
         Returning the cache name for a failed run passed the formatter a file that
         was never written, which failed the whole run, leaving the buffer as-is.
+
+        The path is also checked before running ``--gen-defs``, which reported
+        it as a Python trace-back, on every format since the cache for a file
+        that isn't there is never up to date.
         """
-        result, _stderr, returncode = format_with_fixture(
+        result, stderr, returncode = format_with_fixture(
             LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_PARTIAL,
         )
         self.assertEqual(returncode, 0)
+        # The entry that is not there names itself, instead of a trace-back.
+        self.assertIn('unable to find file', stderr)
+        self.assertNotIn('Traceback', stderr)
         # Formatted using `fixture.el', whose cache was generated even though
         # the entry beside it failed.
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)

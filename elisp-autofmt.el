@@ -658,10 +658,16 @@ Any `stderr' is output a message and is interpreted as failure."
   (declare (important-return-value t))
   (catch 'result
     (let ((file-test-time (file-attribute-modification-time (file-attributes file-test))))
+      ;; A missing FILE-TEST has no time to compare against, it needs writing.
+      (unless file-test-time
+        (throw 'result t))
       (dolist (file-new file-list)
-        (when (time-less-p
-               file-test-time (file-attribute-modification-time (file-attributes file-new)))
-          (throw 'result t)))
+        (let ((file-new-time (file-attribute-modification-time (file-attributes file-new))))
+          ;; A source that isn't there can't make FILE-TEST out of date.
+          ;; Without this `time-less-p' reads the nil as the current time,
+          ;; so the cache is judged stale and regenerated on every call.
+          (when (and file-new-time (time-less-p file-test-time file-new-time))
+            (throw 'result t))))
       nil)))
 
 (defun elisp-autofmt--cache-api-file-is-older (file-test &rest file-list)
@@ -1066,21 +1072,30 @@ Return the cache name only (no directory) or nil
 if the definitions could not be generated."
   (declare (important-return-value t))
 
-  (elisp-autofmt--cache-api-ensure
-   filepath (elisp-autofmt--cache-api-encode-name-external filepath)
-   (lambda (filename-cache-name-full)
-     (let ((command-with-args
-            (append
-             ;; Python command (or empty to directly execute the script)
-             (elisp-autofmt--python-commands-or-empty)
-             ;; Main command.
-             (list
-              elisp-autofmt--bin
-              "--gen-defs"
-              filepath
-              (expand-file-name filename-cache-name-full))))
-           (process-environment (elisp-autofmt--python-env-prepend process-environment)))
-       (elisp-autofmt--call-checked command-with-args)))))
+  (cond
+   ;; A mistyped entry in `elisp-autofmt-load-packages-local' for e.g.
+   ;; Otherwise the missing file is only noticed by `--gen-defs', which reports
+   ;; it as a Python trace-back, once for every format since the cache for a
+   ;; file that isn't there is never up to date.
+   ((null (file-exists-p filepath))
+    (message "elisp-autofmt: unable to find file %s" filepath)
+    nil)
+   (t
+    (elisp-autofmt--cache-api-ensure
+     filepath (elisp-autofmt--cache-api-encode-name-external filepath)
+     (lambda (filename-cache-name-full)
+       (let ((command-with-args
+              (append
+               ;; Python command (or empty to directly execute the script)
+               (elisp-autofmt--python-commands-or-empty)
+               ;; Main command.
+               (list
+                elisp-autofmt--bin
+                "--gen-defs"
+                filepath
+                (expand-file-name filename-cache-name-full))))
+             (process-environment (elisp-autofmt--python-env-prepend process-environment)))
+         (elisp-autofmt--call-checked command-with-args)))))))
 
 (defun elisp-autofmt--cache-api-cache-update (buffer-directory)
   "Ensure packages are up to date for `current-buffer' in BUFFER-DIRECTORY.
