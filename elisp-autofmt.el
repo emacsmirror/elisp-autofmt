@@ -599,8 +599,10 @@ Any `stderr' is output a message and is interpreted as failure."
           (cond
            ((null exit-code)
             nil)
-           ((null (zerop exit-code))
-            (message "elisp-autofmt: Command %S failed with exit code %d!"
+           ;; A child killed by a signal returns a description string instead of
+           ;; a number, see `call-process', so anything but zero is a failure.
+           ((null (and (integerp exit-code) (zerop exit-code)))
+            (message "elisp-autofmt: Command %S failed with exit code %S!"
                      command-with-args
                      exit-code)
             nil)
@@ -1345,13 +1347,15 @@ Argument IS-INTERACTIVE is set when running interactively."
         (when stderr-as-string
           (cond
            (exit-code
-            (message "elisp-autofmt: error code %d, output\n%s" exit-code stderr-as-string))
+            (message "elisp-autofmt: error code %S, output\n%s" exit-code stderr-as-string))
            (t
             ;; The program could not run, this error will be from emacs (not multi-line)
             (message "elisp-autofmt: %s" stderr-as-string))))
 
-        (when elisp-autofmt-debug-extra-info
-          (message "elisp-autofmt: Command %S failed with exit code %d!"
+        ;; A command that could not run has no exit code to report,
+        ;; the reason was messaged above, see `elisp-autofmt--call-process'.
+        (when (and elisp-autofmt-debug-extra-info exit-code)
+          (message "elisp-autofmt: Command %S failed with exit code %S!"
                    command-with-args
                    exit-code))
         nil)

@@ -310,10 +310,17 @@ class LocalPackagePathFailure(unittest.TestCase):
         Cache generation runs before the handler that protects formatting, so
         this escaped as an unhandled error with a backtrace, aborting the
         command (and the save when formatting on save).
+
+        `elisp-autofmt-debug-extra-info' is the setting a user turns on when
+        their setup is broken, which is exactly this case, and it reports the
+        exit code of a command that never ran.
         """
         _result, stderr, returncode = format_with_fixture(
             LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL,
-            ("--eval", '(setq elisp-autofmt-python-bin "/nonexistent/python3")'),
+            (
+                "--eval", '(setq elisp-autofmt-python-bin "/nonexistent/python3")',
+                "--eval", '(setq elisp-autofmt-debug-extra-info t)',
+            ),
         )
         self.assertEqual(returncode, 0)
         self.assertIn('program not found', stderr)
