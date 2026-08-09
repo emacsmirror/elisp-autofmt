@@ -220,6 +220,41 @@ useful for systems that patch the SHEBANG for a custom Python location."
    (t
     (cons "PYTHONOPTIMIZE=2" env))))
 
+(defvar-local elisp-autofmt--message-once-table nil
+  "Text shown by this buffer's run, see `elisp-autofmt--message-once'.")
+
+(defvar-local elisp-autofmt--message-once-table-prev nil
+  "Text shown by this buffer's previous run, see `elisp-autofmt--message-once'.")
+
+(defun elisp-autofmt--message-once-begin ()
+  "Begin a run for `elisp-autofmt--message-once'."
+  (declare (important-return-value nil))
+  (setq elisp-autofmt--message-once-table-prev elisp-autofmt--message-once-table)
+  (setq elisp-autofmt--message-once-table (make-hash-table :test #'equal)))
+
+(defun elisp-autofmt--message-once (format-string &rest args)
+  "Show FORMAT-STRING with ARGS unless the previous run showed the same text.
+
+The definitions are checked on every format, so a condition that stays
+put (a mistyped path, a package this Emacs never loads) reports itself on
+every save otherwise.
+
+Only the previous run is remembered on purpose. Never forgetting means a
+failure which is fixed and later returns stays hidden for the rest of the
+session, silently formatting without those definitions.
+
+Both tables are buffer local: one global pair let any save of another
+buffer, which does not emit this buffer's diagnostics, clear the memory
+between two saves of this one - bringing the repeats back in any
+multi-buffer session."
+  (declare (important-return-value nil))
+  (let ((text (apply #'format format-string args)))
+    (when elisp-autofmt--message-once-table
+      (puthash text t elisp-autofmt--message-once-table))
+    (unless (and elisp-autofmt--message-once-table-prev
+                 (gethash text elisp-autofmt--message-once-table-prev))
+      (message "%s" text))))
+
 (defmacro elisp-autofmt--with-advice (advice &rest body)
   "Execute BODY with ADVICE temporarily enabled.
 
@@ -591,10 +626,10 @@ Any `stderr' is output a message and is interpreted as failure."
           (when stderr-as-string
             (cond
              (exit-code
-              (message "elisp-autofmt: error output\n%s" stderr-as-string))
+              (elisp-autofmt--message-once "elisp-autofmt: error output\n%s" stderr-as-string))
              (t
               ;; The program could not run, this error is from emacs (not multi-line).
-              (message "elisp-autofmt: %s" stderr-as-string))))
+              (elisp-autofmt--message-once "elisp-autofmt: %s" stderr-as-string))))
 
           ;; Calling the process is completed.
           (cond
@@ -603,9 +638,9 @@ Any `stderr' is output a message and is interpreted as failure."
            ;; A child killed by a signal returns a description string instead of
            ;; a number, see `call-process', so anything but zero is a failure.
            ((null (and (integerp exit-code) (zerop exit-code)))
-            (message "elisp-autofmt: Command %S failed with exit code %S!"
-                     command-with-args
-                     exit-code)
+            (elisp-autofmt--message-once "elisp-autofmt: Command %S failed with exit code %S!"
+                                         command-with-args
+                                         exit-code)
             nil)
            (t
             ;; Do nothing.
@@ -898,7 +933,7 @@ signaling when FILEPATH cannot be written."
             ;; so it would be considered up to date from then on and the real
             ;; definitions would never be picked up.
             ((and skip-require (null defs))
-             (message "elisp-autofmt: no definitions loaded for %s" package-id)
+             (elisp-autofmt--message-once "elisp-autofmt: no definitions loaded for %s" package-id)
              nil)
             (t
              ;; Ensure the cache is newer than its source.
@@ -982,9 +1017,9 @@ if the definitions could not be generated."
             (elisp-autofmt--cache-api-directory-ensure)
             (funcall generate-fn filename-cache-name-full))
         (error
-         (message "elisp-autofmt: unable to generate %s (%s)"
-                  filename-cache-name-full
-                  (error-message-string err))
+         (elisp-autofmt--message-once "elisp-autofmt: unable to generate %s (%s)"
+                                      filename-cache-name-full
+                                      (error-message-string err))
          nil))
       filename-cache-name-only)
 
@@ -993,7 +1028,8 @@ if the definitions could not be generated."
      ;; result than formatting as if the definitions did not exist.
      ;; Only a cache that was never written can't be named here.
      ((file-exists-p filename-cache-name-full)
-      (message "elisp-autofmt: using an out of date cache %s" filename-cache-name-full)
+      (elisp-autofmt--message-once "elisp-autofmt: using an out of date cache %s"
+                                   filename-cache-name-full)
       filename-cache-name-only)
 
      (t
@@ -1046,7 +1082,7 @@ if the definitions could not be generated."
          (condition-case-unless-debug _err
              (find-library-name package-id)
            (error
-            (message "elisp-autofmt: unable to find library %s" package-id)
+            (elisp-autofmt--message-once "elisp-autofmt: unable to find library %s" package-id)
             nil))))
 
     (when filename
@@ -1068,7 +1104,7 @@ if the definitions could not be generated."
    ;; it as a Python trace-back, once for every format since the cache for a
    ;; file that isn't there is never up to date.
    ((null (file-exists-p filepath))
-    (message "elisp-autofmt: unable to find file %s" filepath)
+    (elisp-autofmt--message-once "elisp-autofmt: unable to find file %s" filepath)
     nil)
    (t
     (elisp-autofmt--cache-api-ensure
@@ -1109,7 +1145,9 @@ nil when the built-in definitions are unavailable."
               (cond
                ((null (stringp var))
                 ;; Unlikely, just a helpful hint to users.
-                (message "elisp-autofmt: skipping non-string feature reference %S" var))
+                (elisp-autofmt--message-once
+                 "elisp-autofmt: skipping non-string feature reference %S"
+                 var))
                ((string-prefix-p "." var)
                 (push var package-list-paths))
                (t
@@ -1300,6 +1338,9 @@ Argument IS-INTERACTIVE is set when running interactively."
   (unless assume-file-name
     (setq assume-file-name buffer-file-name))
 
+  ;; Everything reported below is per format, see `elisp-autofmt--message-once'.
+  (elisp-autofmt--message-once-begin)
+
   ;; Cache files.
   (let ((cache-defs
          (cond
@@ -1322,8 +1363,11 @@ Argument IS-INTERACTIVE is set when running interactively."
      ;; them is not a lesser result, it collapses lines that depend on them.
      ;; Leave the buffer alone instead. Both this and using none at all are
      ;; nil, so the setting has to be part of the test.
-     ;; A warning message will have already been displayed.
+     ;;
+     ;; Report every time, the cause above is only shown once and a buffer
+     ;; which quietly stops formatting is worse than a repeat.
      ((and elisp-autofmt-use-function-defs (null cache-defs))
+      (message "elisp-autofmt: not formatted, built-in definitions unavailable")
       nil)
      (t
       (let* ((use-diff-range

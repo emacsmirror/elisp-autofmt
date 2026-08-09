@@ -604,6 +604,177 @@ class LoadPackagesLocalNonString(unittest.TestCase):
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
 
+class DiagnosticRepeats(unittest.TestCase):
+    """A condition that stays put must report itself once, not on every format.
+
+    The definitions are checked every time, so a mistyped path (or a package
+    this Emacs never loads) filled the echo area on every save.
+    """
+
+    def test_missing_path_reports_once(self) -> None:
+        """Two formats in one session must report the missing entry once."""
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            source_path = os.path.join(temp_dir, "main.el")
+            for filepath, text in (
+                    (os.path.join(temp_dir, "fixture.el"), LOCAL_PACKAGE_SOURCE),
+                    (source_path, LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_PARTIAL),
+            ):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            proc = subprocess.run(
+                (
+                    EMACS_BIN,
+                    "--batch",
+                    "--eval", "(setq enable-local-variables :safe)",
+                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
+                        json.dumps(os.path.join(temp_dir, "cache")),
+                    ),
+                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                    source_path,
+                    # Twice, the second is what used to repeat the message.
+                    "--eval", "(progn (elisp-autofmt-buffer) (elisp-autofmt-buffer))",
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        self.assertEqual(proc.stderr.count('unable to find file'), 1)
+
+    def test_generation_failure_reports_once(self) -> None:
+        """A source that fails to parse must report its error once, not per format.
+
+        A file being edited is unbalanced most of the time, and the whole
+        Python trace-back was printed on every save.
+        """
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            source_path = os.path.join(temp_dir, "main.el")
+            for filepath, text in (
+                    # Unbalanced, so `--gen-defs` fails every time it runs.
+                    (os.path.join(temp_dir, "fixture.el"), LOCAL_PACKAGE_SOURCE + '(defmacro broken\n'),
+                    (source_path, LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL),
+            ):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            proc = subprocess.run(
+                (
+                    EMACS_BIN,
+                    "--batch",
+                    "--eval", "(setq enable-local-variables :safe)",
+                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
+                        json.dumps(os.path.join(temp_dir, "cache")),
+                    ),
+                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                    source_path,
+                    "--eval", "(progn (elisp-autofmt-buffer) (elisp-autofmt-buffer))",
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        # Count the prefix, one trace-back holds the message itself twice
+        # (the `raise` line it echoes, then the exception).
+        self.assertIn('unbalanced S-expressions', proc.stderr)
+        self.assertEqual(proc.stderr.count('elisp-autofmt: error output'), 1)
+        self.assertEqual(proc.stderr.count('failed with exit code'), 1)
+
+    def test_two_buffers_report_once_each(self) -> None:
+        """Alternating saves of two buffers must not repeat their reports.
+
+        The dedup remembered one previous run globally, so a save of any
+        other buffer - which does not emit this buffer's diagnostics -
+        cleared the memory between two saves of this one.
+        """
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            # Two buffers, both with an entry that reports on every format.
+            path_a = os.path.join(temp_dir, "a.el")
+            path_b = os.path.join(temp_dir, "b.el")
+            for source_path in (path_a, path_b):
+                with open(source_path, 'w', encoding='utf-8') as fh:
+                    fh.write(LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_PARTIAL)
+            with open(os.path.join(temp_dir, "fixture.el"), 'w', encoding='utf-8') as fh:
+                fh.write(LOCAL_PACKAGE_SOURCE)
+
+            proc = subprocess.run(
+                (
+                    EMACS_BIN,
+                    "--batch",
+                    "--eval", "(setq enable-local-variables :safe)",
+                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
+                        json.dumps(os.path.join(temp_dir, "cache")),
+                    ),
+                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                    path_a, path_b,
+                    # A, B, A, B - the interleaving that reset the dedup.
+                    "--eval", (
+                        "(dotimes (_ 2)"
+                        " (dolist (name '(\"a.el\" \"b.el\"))"
+                        " (with-current-buffer (get-file-buffer (expand-file-name name {:s}))"
+                        " (elisp-autofmt-buffer))))"
+                    ).format(json.dumps(temp_dir)),
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        # Once per buffer: the earlier save of the other buffer must
+        # neither clear this buffer's memory nor stand in for its report.
+        self.assertEqual(proc.stderr.count('unable to find file'), 2)
+
+    def test_recurring_failure_reports_again(self) -> None:
+        """A failure that stops and returns must be reported a second time.
+
+        Remembering it for the whole session meant the buffer was formatted
+        without those definitions from then on, with nothing said about it.
+
+        Driven directly, the pipeline cannot reach it: a source that goes
+        missing keeps formatting against the cache it already has, which is
+        the point of the fallback, so nothing recurs there to report.
+        """
+        proc = subprocess.run(
+            (
+                EMACS_BIN,
+                "--batch",
+                "-Q",
+                "-l", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                # Report, report again (quiet), a run without it, then it returns.
+                "--eval", (
+                    "(progn"
+                    "(elisp-autofmt--message-once-begin)(elisp-autofmt--message-once \"failure\")"
+                    "(elisp-autofmt--message-once-begin)(elisp-autofmt--message-once \"failure\")"
+                    "(elisp-autofmt--message-once-begin)"
+                    "(elisp-autofmt--message-once-begin)(elisp-autofmt--message-once \"failure\"))"
+                ),
+            ),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.stderr.count('failure'), 2)
+
+
 # The double space needs no definitions to collapse, so an unchanged result
 # means formatting was skipped rather than that it ran and found nothing.
 UNWRITABLE_SOURCE = """\
@@ -701,6 +872,8 @@ class CacheDirectoryUnwritable(unittest.TestCase):
         # Formatting without the built-in definitions collapses lines that
         # depend on them, so the buffer is left as it was.
         self.assertEqual(result, UNWRITABLE_SOURCE)
+        # Skipping the format is reported, the cause of it is only shown once.
+        self.assertIn('not formatted', stderr)
 
     def test_uncreatable_cache_does_not_signal(self) -> None:
         """A cache directory that cannot be created must not signal.
