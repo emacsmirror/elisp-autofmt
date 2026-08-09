@@ -773,6 +773,63 @@ exec {python:s} "$@"
 """
 
 
+class AbandonedTemporariesRemoved(unittest.TestCase):
+    """Temporaries left by a killed writer must not accumulate.
+
+    The cleanup on a failed write cannot run when the process is killed
+    outright, and nothing else removed them, so they piled up in the cache
+    directory until cleared by hand.
+    """
+
+    def test_stale_temporary_is_removed(self) -> None:
+        """An old temporary goes, one being written right now stays."""
+        import json
+        import time
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            cache_dir = os.path.join(temp_dir, "cache")
+            os.makedirs(cache_dir, exist_ok=True)
+
+            stale = os.path.join(cache_dir, "abandoned.json.AAAA.incomplete")
+            fresh = os.path.join(cache_dir, "in-progress.json.BBBB.incomplete")
+            for filepath in (stale, fresh):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write('{\n')
+            old = time.time() - (60 * 60 * 24)
+            os.utime(stale, (old, old))
+
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(UNWRITABLE_SOURCE)
+
+            _result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+
+            names = sorted(os.listdir(cache_dir))
+
+            self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+            self.assertNotIn(os.path.basename(stale), names)
+            self.assertIn(os.path.basename(fresh), names)
+
+            # Again with every cache up to date, nothing generates in this
+            # session so the sweep is all that can remove the temporary.
+            with open(stale, 'w', encoding='utf-8') as fh:
+                fh.write('{\n')
+            os.utime(stale, (old, old))
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(UNWRITABLE_SOURCE)
+
+            _result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+
+            names = sorted(os.listdir(cache_dir))
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertNotIn(os.path.basename(stale), names)
+        self.assertIn(os.path.basename(fresh), names)
+
+
 class PackageDefsFollowTheSession(unittest.TestCase):
     """Package definitions must track the session, not the file time.
 

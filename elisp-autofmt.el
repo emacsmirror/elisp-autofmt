@@ -778,11 +778,42 @@ from, so the definitions users format against would depend on it."
   (declare (important-return-value t))
   (concat (url-hexify-string filename) ".external.json"))
 
+;; Seconds after which a temporary is certainly abandoned.
+;; Writing one takes milliseconds, this only has to clear the machines
+;; clock being adjusted and a very slow file-system.
+(defconst elisp-autofmt--cache-api-temp-stale-seconds 3600)
+
+(defvar elisp-autofmt--cache-api-temp-is-swept nil
+  "Non-nil once abandoned temporaries were removed, once per session.")
+
+(defun elisp-autofmt--cache-api-temp-sweep ()
+  "Remove temporaries left behind by a write that never completed.
+
+The cleanup on a failed write cannot run when the process is killed
+outright, so these accumulate with nothing else to remove them."
+  (declare (important-return-value nil))
+  (setq elisp-autofmt--cache-api-temp-is-swept t)
+  (ignore-errors
+    (let ((time-stale (time-subtract (current-time) elisp-autofmt--cache-api-temp-stale-seconds)))
+      (dolist (filepath (directory-files elisp-autofmt-cache-directory t "\\.incomplete\\'" t))
+        (let ((time-file (elisp-autofmt--cache-api-file-state filepath)))
+          ;; A temporary being written right now must be left alone,
+          ;; its writer renames it into place when it finishes.
+          (when (and time-file (time-less-p time-file time-stale))
+            (ignore-errors
+              (delete-file filepath))))))))
+
 (defun elisp-autofmt--cache-api-directory-ensure ()
   "Ensure the cache API directory exists."
   (declare (important-return-value nil))
-  (unless (file-directory-p elisp-autofmt-cache-directory)
-    (make-directory elisp-autofmt-cache-directory t)))
+  (cond
+   ((file-directory-p elisp-autofmt-cache-directory)
+    (unless elisp-autofmt--cache-api-temp-is-swept
+      (elisp-autofmt--cache-api-temp-sweep)))
+   (t
+    (make-directory elisp-autofmt-cache-directory t)
+    ;; Nothing to sweep in a directory that was just created.
+    (setq elisp-autofmt--cache-api-temp-is-swept t))))
 
 (defun elisp-autofmt--cache-api-write-region-atomic (filepath)
   "Write the current buffer to FILEPATH via a temporary file.
@@ -1352,6 +1383,13 @@ if the definitions could not be generated."
 Return a list of cache names (no directory),
 nil when the built-in definitions are unavailable."
   (declare (important-return-value t))
+  ;; Sweeping only when something generates never runs in the steady state
+  ;; where every cache is already up to date - the whole rest of a session
+  ;; once the caches exist, and exactly when a temporary abandoned by a
+  ;; killed writer has nothing else to remove it.
+  (unless elisp-autofmt--cache-api-temp-is-swept
+    (when (file-directory-p elisp-autofmt-cache-directory)
+      (elisp-autofmt--cache-api-temp-sweep)))
   ;; Unlike the packages below, the built-in definitions are not optional.
   ;; Without them indentation which depends on them collapses, so the caller
   ;; skips formatting rather than writing that result back.
