@@ -795,35 +795,47 @@ When INCLUDE-PRIVATE is nil, exclude functions with \"--\" in their names."
 (defun elisp-autofmt--cache-api-generate-for-package (filepath package-id skip-require)
   "Generate API cache for PACKAGE-ID at FILEPATH.
 
-When SKIP-REQUIRE is non-nil, the package is not required."
-  (declare (important-return-value nil))
-  (let ((package-sym (intern package-id)))
-    (when (cond
-           (skip-require
-            t)
-           ((member package-id (list "subr"))
-            t)
-           ((with-demoted-errors "%S"
-              (require package-sym)
-              t)
-            t)
-           (t
-            (message "Unable to load %s" package-id)
-            nil))
+When SKIP-REQUIRE is non-nil, the package is not required.
 
-      ;; Ensure the cache is newer than its source.
-      (with-temp-buffer
-        (insert "{\n")
-        ;; Allow for other kinds of data in these files in the future.
-        (insert "\"functions\": {\n")
-        (let ((block-beg (point)))
-          (let ((defs (file-loadhist-lookup package-id)))
-            (elisp-autofmt--fn-defs-insert defs t)
-            ;; Remove trailing comma (tsk).
-            (delete-region (max block-beg (- (point) 2)) (max block-beg (- (point) 1))))
-          (insert "}\n") ; "functions".
-          (insert "}\n")
-          (write-region nil nil filepath nil 0))))))
+Return t when the cache was written."
+  (declare (important-return-value t))
+  (let ((package-sym (intern package-id)))
+    (and (cond
+          (skip-require
+           t)
+          ((member package-id (list "subr"))
+           t)
+          ((with-demoted-errors "%S"
+             (require package-sym)
+             t)
+           t)
+          (t
+           (message "Unable to load %s" package-id)
+           nil))
+
+         ;; Ensure the cache is newer than its source.
+         (with-temp-buffer
+           (insert "{\n")
+           ;; Allow for other kinds of data in these files in the future.
+           (insert "\"functions\": {\n")
+           (let ((block-beg (point)))
+             (let ((defs (file-loadhist-lookup package-id)))
+               (elisp-autofmt--fn-defs-insert defs t)
+               ;; Remove trailing comma (tsk).
+               (delete-region (max block-beg (- (point) 2)) (max block-beg (- (point) 1))))
+             (insert "}\n") ; "functions".
+             (insert "}\n")
+             ;; Writing can fail on an unwritable cache directory for e.g.,
+             ;; report it so the caller can skip this package.
+             (condition-case-unless-debug err
+                 (progn
+                   (write-region nil nil filepath nil 0)
+                   t)
+               (error
+                (message "elisp-autofmt: unable to write %s (%s)"
+                         filepath
+                         (error-message-string err))
+                nil)))))))
 
 (defun elisp-autofmt--gen-builtin-defs ()
   "Generate builtin definitions.
@@ -923,14 +935,17 @@ if the package could not be loaded."
                   (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only)))
 
             ;; Ensure the cache is newer than it's source.
-            (when (or (null (file-exists-p filename-cache-name-full))
-                      (elisp-autofmt--cache-api-file-is-older filename-cache-name-full filename))
-              (elisp-autofmt--cache-api-generate-for-package
-               filename-cache-name-full package-id skip-require))
+            (let ((needs-update
+                   (or (null (file-exists-p filename-cache-name-full))
+                       (elisp-autofmt--cache-api-file-is-older filename-cache-name-full
+                                                               filename))))
 
-            ;; Generating may have failed, never name a file that isn't there.
-            (when (file-exists-p filename-cache-name-full)
-              filename-cache-name-only)))))))
+              ;; On failure nothing was written, returning the name regardless
+              ;; would reference a cache file that does not exist.
+              (when (or (null needs-update)
+                        (elisp-autofmt--cache-api-generate-for-package
+                         filename-cache-name-full package-id skip-require))
+                filename-cache-name-only))))))))
 
 (defun elisp-autofmt--cache-api-ensure-cache-for-filepath (filepath)
   "Generate cache for FILEPATH.
