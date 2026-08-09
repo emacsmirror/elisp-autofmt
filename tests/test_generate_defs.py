@@ -395,6 +395,101 @@ class LocalPackagePathFailure(unittest.TestCase):
         self.assertNotIn('make-process(', stderr)
 
 
+class CacheFilePermissions(unittest.TestCase):
+    """A cache must follow the umask, not the temporary's private mode.
+
+    ``make-temp-file`` and ``mkstemp`` create their file readable by its
+    owner alone and the rename into place keeps that, so a shared cache
+    directory collected files the next user could not read.
+    """
+
+    def test_cache_follows_umask(self) -> None:
+        """A cache written under umask 022 must be group & world readable."""
+        if os.name != 'posix':
+            self.skipTest('needs POSIX file permissions')
+        import stat
+
+        umask_prev = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                if TEMP_LOCAL:
+                    temp_dir = TEMP_LOCAL
+
+                source_path = os.path.join(temp_dir, "main.el")
+                for filepath, text in (
+                        (os.path.join(temp_dir, "fixture.el"), LOCAL_PACKAGE_SOURCE),
+                        (source_path, LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL),
+                ):
+                    with open(filepath, 'w', encoding='utf-8') as fh:
+                        fh.write(text)
+
+                cache_dir = os.path.join(temp_dir, "cache")
+                _result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+
+                # Both writers: the built-in cache comes from EMACS itself,
+                # the fixture's ".external.json" from Python's `--gen-defs`.
+                modes = {
+                    name: stat.S_IMODE(os.stat(os.path.join(cache_dir, name)).st_mode)
+                    for name in os.listdir(cache_dir)
+                }
+        finally:
+            os.umask(umask_prev)
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertNotEqual(modes, {})
+        for name, mode in modes.items():
+            self.assertEqual(mode & 0o044, 0o044, '{:s} has mode {:o}'.format(name, mode))
+
+
+class CacheNameNearLimit(unittest.TestCase):
+    """A cache name near NAME_MAX must still be written.
+
+    The temporary appended to the cache's own name, which URL-hexifying has
+    already inflated, so a source whose cache name was valid failed to
+    write once the temporary's additions pushed it over the limit.
+    """
+
+    def test_long_name_formats(self) -> None:
+        """A cache name that fits NAME_MAX must survive the temporary."""
+        from urllib.parse import quote
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            # Grow the fixture's name until the cache name is close to the
+            # common 255 byte NAME_MAX, leaving no room for additions.
+            # Only unreserved characters, so hexifying is length-preserving.
+            cache_suffix = ".external.json"
+            dir_hexified = len(quote(os.path.join(temp_dir, ''), safe='-_.~'))
+            name_budget = 252 - len(cache_suffix) - len(".el") - dir_hexified
+            if name_budget < 16:
+                self.skipTest('temporary directory path too long')
+
+            fixture_name = 'f' * name_budget + '.el'
+            source_path = os.path.join(temp_dir, "main.el")
+            tail = (
+                ";; Local Variables:\n"
+                ";; elisp-autofmt-load-packages-local: (\"./{:s}\")\n"
+                ";; End:\n"
+            ).format(fixture_name)
+            for filepath, text in (
+                    (os.path.join(temp_dir, fixture_name), LOCAL_PACKAGE_SOURCE),
+                    (source_path, LOCAL_PACKAGE_USER_HEAD + tail),
+            ):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            result, stderr, returncode = emacs_format_file(
+                source_path,
+                os.path.join(temp_dir, "cache"),
+            )
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertNotIn('File name too long', stderr)
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+
 class LocalPackagePathParentRelative(unittest.TestCase):
     """A parent relative path must resolve to the parent directory.
 
@@ -554,6 +649,51 @@ class CacheDirectoryUnwritable(unittest.TestCase):
         # A cache name that was never written reached the formatter.
         self.assertNotIn('Traceback', stderr)
         self.assertEqual(result, UNWRITABLE_EXPECT)
+
+
+# A name outside ASCII, which latin-1 can encode as a single byte that is
+# not valid UTF-8, so the reader fails rather than reading the wrong name.
+NON_ASCII_DEFS = '{"functions": {"héllo": ["macro", 1, 1, {}]}}\n'
+
+
+class CacheWriteEncoding(unittest.TestCase):
+    """The cache must be written as UTF-8 whatever Emacs prefers.
+
+    The reader opens these as UTF-8. Taking the coding system from the
+    session instead wrote whatever it preferred, so an Emacs configured with
+    ``(prefer-coding-system 'latin-1)`` produced a cache the reader could not
+    decode at all.
+    """
+
+    def test_non_ascii_name_writes_utf8(self) -> None:
+        """A non-ASCII name must be written as UTF-8, not the preferred coding."""
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            output = os.path.join(temp_dir, "unicode.json")
+            subprocess.run(
+                (
+                    EMACS_BIN,
+                    "--batch",
+                    "-Q",
+                    "-l", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                    # The `--eval` stays ASCII, only the write is affected.
+                    "--eval", "(progn (prefer-coding-system 'latin-1) (with-temp-buffer (insert {:s}) (elisp-autofmt--cache-api-write-region-atomic {:s})))".format(
+                        json.dumps(NON_ASCII_DEFS), json.dumps(output),
+                    ),
+                ),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            # Read the way the formatter does, which hard-codes UTF-8.
+            with open(output, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+
+        self.assertIn('héllo', data['functions'])
 
 
 # Names needing escaping when written as JSON, `json.dumps' spells each of

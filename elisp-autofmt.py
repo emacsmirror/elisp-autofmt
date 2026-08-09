@@ -3616,29 +3616,64 @@ def main_generate_defs() -> bool:
 
             parse_local_defs(defs, root)
 
-        with open(file_output, 'w', encoding='utf-8') as fh:
-            fh.write('{\n')
-            fh.write('"functions": {\n')
-            is_first = True
-            for key, val in defs.fn_arity.items():
-                if is_first:
-                    is_first = False
-                else:
-                    fh.write(',\n')
-                symbol_type, nargs_min, nargs_max, hints = val
-                # Encode every value, a symbol name may contain characters
-                # that need escaping (a quote or a backslash for e.g.).
-                # `json.dumps` also writes the counts, which are an int or "many".
-                fh.write('{:s}: [{:s}, {:s}, {:s}, {:s}]'.format(
-                    json.dumps(key),
-                    json.dumps(symbol_type),
-                    json.dumps(nargs_min),
-                    json.dumps(nargs_max),
-                    json.dumps(hints),
-                ))
-            fh.write('')
-            fh.write('}\n')  # 'functions'.
-            fh.write('}\n')
+        # Write to a temporary file and move it into place. Opening the
+        # destination directly truncates any previous cache, so a run that
+        # dies part way (a full disk, or the caller killing the process) left
+        # a truncated file with a current time-stamp, which was then
+        # considered up to date and failed to parse on every later run.
+        #
+        # A unique name keeps concurrent runs from sharing it, where they
+        # would write over each other and move the result into place. The
+        # process ID is not enough, the cache directory is often on a network
+        # home shared between machines, which hand out the same IDs.
+        #
+        # The name is a short fixed prefix, not the output's own:
+        # URL-hexifying has already inflated that, so appending to a name
+        # near NAME_MAX failed the write for a cache whose final name fit.
+        import tempfile
+        fd, file_output_temp = tempfile.mkstemp(
+            dir=os.path.dirname(file_output) or os.curdir,
+            prefix='tmp',
+            suffix='.incomplete',
+        )
+        try:
+            # `mkstemp` creates the file private to this user (it is made for
+            # secrets) and `os.replace` keeps that, where `open` followed the
+            # umask like every other file - on a shared cache directory the
+            # next user's read then failed.
+            if os.name == 'posix':
+                umask = os.umask(0)
+                os.umask(umask)
+                os.fchmod(fd, 0o666 & ~umask)
+            with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+                fh.write('{\n')
+                fh.write('"functions": {\n')
+                is_first = True
+                for key, val in defs.fn_arity.items():
+                    if is_first:
+                        is_first = False
+                    else:
+                        fh.write(',\n')
+                    symbol_type, nargs_min, nargs_max, hints = val
+                    # Encode every value, a symbol name may contain characters
+                    # that need escaping (a quote or a backslash for e.g.).
+                    # `json.dumps` also writes the counts, which are an int or "many".
+                    fh.write('{:s}: [{:s}, {:s}, {:s}, {:s}]'.format(
+                        json.dumps(key),
+                        json.dumps(symbol_type),
+                        json.dumps(nargs_min),
+                        json.dumps(nargs_max),
+                        json.dumps(hints),
+                    ))
+                fh.write('')
+                fh.write('}\n')  # 'functions'.
+                fh.write('}\n')
+
+            os.replace(file_output_temp, file_output)
+        finally:
+            # A successful move leaves nothing behind, only a failed write does.
+            if os.path.exists(file_output_temp):
+                os.remove(file_output_temp)
 
     return True
 

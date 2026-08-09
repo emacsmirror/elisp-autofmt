@@ -690,6 +690,48 @@ Any `stderr' is output a message and is interpreted as failure."
   (unless (file-directory-p elisp-autofmt-cache-directory)
     (make-directory elisp-autofmt-cache-directory t)))
 
+(defun elisp-autofmt--cache-api-write-region-atomic (filepath)
+  "Write the current buffer to FILEPATH via a temporary file.
+
+Writing FILEPATH directly leaves a truncated file behind when the write
+does not complete, which is newer than its source and so considered up to
+date, failing to parse on every later run.
+
+Signals when FILEPATH cannot be written."
+  (declare (important-return-value nil))
+  ;; A unique name, two Emacs instances can regenerate the same cache at once
+  ;; (both formatting on save after an Emacs upgrade for e.g.), where a shared
+  ;; name lets them write over each other and rename the result in. The process
+  ;; ID is not enough, the cache directory is often on a network home shared
+  ;; between machines, which hand out the same IDs.
+  ;;
+  ;; The temporary shares the cache directory, so this is a rename
+  ;; within one file-system and never a copy. Its name is a short fixed
+  ;; prefix, not FILEPATH's own: `url-hexify-string' has already inflated
+  ;; that, so appending to a name near NAME_MAX failed the write for a
+  ;; cache whose final name was valid.
+  (let ((filepath-temp
+         (make-temp-file (concat (file-name-directory filepath) "tmp") nil ".incomplete"))
+        ;; The reader opens these as UTF-8. Without this a name holding a
+        ;; non-ASCII character has no safe coding system for the locale and
+        ;; `write-region' prompts for one, which no handler can catch and
+        ;; which blocks the save when it happens inside `before-save-hook'.
+        (coding-system-for-write 'utf-8))
+    (unwind-protect
+        (progn
+          ;; `make-temp-file' creates the file private to this user (it is
+          ;; made for secrets) and `rename-file' keeps that, where a direct
+          ;; write followed the umask like every other file - on a shared
+          ;; cache directory the next user's read then failed. Execute bits
+          ;; are masked out, `default-file-modes' answers for directories.
+          (set-file-modes filepath-temp (logand #o666(default-file-modes)))
+          (write-region nil nil filepath-temp nil 0)
+          (rename-file filepath-temp filepath t))
+      ;; A successful rename leaves nothing behind, only a failed write does.
+      (when (file-exists-p filepath-temp)
+        (ignore-errors
+          (delete-file filepath-temp))))))
+
 (defun elisp-autofmt--cache-api-insert-function-to-file (sym-id sym-ty arity)
   "Insert JSON data from SYM-ID, SYM-TY and ARITY."
   (declare (important-return-value nil))
@@ -826,7 +868,7 @@ Return t, signaling when FILEPATH cannot be written."
 
     (insert "}\n") ; "functions".
     (insert "}\n")
-    (write-region nil nil filepath nil 0)
+    (elisp-autofmt--cache-api-write-region-atomic filepath)
     t))
 
 (defun elisp-autofmt--cache-api-generate-for-package (filepath package-id skip-require)
@@ -873,7 +915,7 @@ signaling when FILEPATH cannot be written."
                  (delete-region (max block-beg (- (point) 2)) (max block-beg (- (point) 1))))
                (insert "}\n") ; "functions".
                (insert "}\n")
-               (write-region nil nil filepath nil 0)
+               (elisp-autofmt--cache-api-write-region-atomic filepath)
                t)))))))
 
 (defun elisp-autofmt--gen-builtin-defs ()
