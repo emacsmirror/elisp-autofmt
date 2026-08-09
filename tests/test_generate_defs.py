@@ -545,6 +545,52 @@ class LocalPackageStaleCacheFallback(unittest.TestCase):
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
 
+class TruncatedCacheRecovers(unittest.TestCase):
+    """A cache left truncated must be regenerated, not reused forever.
+
+    Freshness was decided by the modification time alone, so a file cut
+    short by a crash read as up to date, failed to parse on every run, and
+    nothing short of deleting it by hand recovered.
+    """
+
+    def test_truncated_cache_is_regenerated(self) -> None:
+        """Formatting must work again after the cache is cut short."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            source_path = os.path.join(temp_dir, "main.el")
+            cache_dir = os.path.join(temp_dir, "cache")
+            source = LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL
+            for filepath, text in (
+                    (os.path.join(temp_dir, "fixture.el"), LOCAL_PACKAGE_SOURCE),
+                    (source_path, source),
+            ):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+            self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+            self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+            # Cut every cache short, the state a crashed write leaves behind.
+            # Their modification times stay newer than the sources.
+            for name in os.listdir(cache_dir):
+                cache_path = os.path.join(cache_dir, name)
+                with open(cache_path, 'r', encoding='utf-8') as fh:
+                    text = fh.read()
+                with open(cache_path, 'w', encoding='utf-8') as fh:
+                    fh.write(text[:len(text) // 2])
+
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(source)
+
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+
 class LocalPackagePathParentRelative(unittest.TestCase):
     """A parent relative path must resolve to the parent directory.
 
@@ -906,6 +952,48 @@ class UpgradeInvalidatesCache(unittest.TestCase):
 
         self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
         self.assertNotEqual(rewritten, [])
+
+
+class CacheFileUnreadable(unittest.TestCase):
+    """A cache that can be found but not read must not signal.
+
+    ``file-attributes`` needs only the directory, so the completeness check
+    went on to read the file itself and the ``file-error`` escaped
+    ``before-save-hook``, aborting the save. Reading it as incomplete is the
+    recovery: regenerating writes a readable file over the unreadable one.
+    """
+
+    def test_unreadable_cache_regenerates(self) -> None:
+        """Formatting must rewrite an unreadable cache rather than signal."""
+        if os.name != 'posix':
+            self.skipTest('needs POSIX file permissions')
+        if os.geteuid() == 0:
+            self.skipTest('root ignores file permissions')
+
+        # Not honoring `TEMP_LOCAL`, leaving unreadable files in a persistent
+        # path is worse than losing the debug override for this one test.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = os.path.join(temp_dir, "main.el")
+            cache_dir = os.path.join(temp_dir, "cache")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(UNWRITABLE_SOURCE)
+
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+            self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+
+            # Every cache unreadable, the state a writer with another
+            # user's umask leaves behind on a shared cache directory.
+            for name in os.listdir(cache_dir):
+                os.chmod(os.path.join(cache_dir, name), 0o000)
+
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(UNWRITABLE_SOURCE)
+
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertNotIn('Opening input file', stderr)
+        self.assertIn('(list 1)', result)
 
 
 class CacheDirectoryUnwritable(unittest.TestCase):

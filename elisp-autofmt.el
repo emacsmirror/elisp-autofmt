@@ -721,6 +721,36 @@ Any `stderr' is output a message and is interpreted as failure."
   (declare (important-return-value t))
   (elisp-autofmt--cache-api-file-is-older-list file-test file-list))
 
+(defun elisp-autofmt--cache-api-file-is-complete (filepath)
+  "Return t when the cache at FILEPATH was written in full.
+
+Freshness is otherwise decided by the modification time alone, so a file
+left truncated by a crash reads as up to date forever, failing to parse
+on every run with no way to recover from within Emacs.
+
+Both writers end with the two closing braces, so anything else was cut
+short. Parsing the JSON would be exact, however requiring `json' adds its
+own definitions to `load-history', which the built-in cache is generated
+from, so the definitions users format against would depend on it."
+  (declare (important-return-value t))
+  (let ((size (file-attribute-size (file-attributes filepath))))
+    (cond
+     ((null size)
+      nil)
+     (t
+      (condition-case-unless-debug _err
+          (with-temp-buffer
+            ;; Only the tail is needed, these files reach several megabytes.
+            (insert-file-contents filepath nil (max 0 (- size 8)) size)
+            (and (string-match-p "}[[:space:]]*}[[:space:]]*\\'" (buffer-string)) t))
+        ;; A file that can be found but not read (written by another user,
+        ;; a stale NFS handle). Unlikely, but the callers run from
+        ;; `before-save-hook' where a signal aborts the save itself, and
+        ;; treating the cache as incomplete regenerates it, which is the
+        ;; only route that can put a readable file back.
+        (file-error
+         nil))))))
+
 (defun elisp-autofmt--cache-api-encode-name (filename)
   "Return the cache name in cache-dir from FILENAME."
   (declare (important-return-value t))
@@ -1004,7 +1034,7 @@ if the definitions could not be generated."
 
     (cond
      ;; Up to date, nothing to generate.
-     ((and (file-exists-p filename-cache-name-full)
+     ((and (elisp-autofmt--cache-api-file-is-complete filename-cache-name-full)
            (null
             (elisp-autofmt--cache-api-file-is-older
              filename-cache-name-full
@@ -1037,8 +1067,8 @@ if the definitions could not be generated."
      ;; Regenerating failed but the cache from an earlier run is still there.
      ;; It describes all but the most recent edits, which is a far better
      ;; result than formatting as if the definitions did not exist.
-     ;; Only a cache that was never written can't be named here.
-     ((file-exists-p filename-cache-name-full)
+     ;; Only a cache that was never written in full can't be named here.
+     ((elisp-autofmt--cache-api-file-is-complete filename-cache-name-full)
       (elisp-autofmt--message-once "elisp-autofmt: using an out of date cache %s"
                                    filename-cache-name-full)
       filename-cache-name-only)
