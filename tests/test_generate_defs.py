@@ -773,6 +773,122 @@ exec {python:s} "$@"
 """
 
 
+class PackageDefsFollowTheSession(unittest.TestCase):
+    """Package definitions must track the session, not the file time.
+
+    They come from ``load-history``, which changes when the package is
+    evaluated. Keying the cache on the file's modification time pinned it to
+    whatever was loaded when it was first written, so re-evaluating a
+    package never reached a formatted buffer.
+    """
+
+    PACKAGE_SOURCE = """\
+;;; sessionpkg.el --- Fixture -*- lexical-binding: t -*-
+(defmacro sessionpkg-mac (spec &rest body)
+  "Doc."
+  `(progn ,spec ,@body))
+(provide 'sessionpkg)
+"""
+
+    def test_reevaluated_indent_is_picked_up(self) -> None:
+        """An indent added after the cache was written must still apply."""
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            with open(os.path.join(temp_dir, "sessionpkg.el"), 'w', encoding='utf-8') as fh:
+                fh.write(self.PACKAGE_SOURCE)
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write("(defun user ()\n  (sessionpkg-mac ((a 1))\n          (list a a)))\n")
+
+            proc = subprocess.run(
+                (
+                    EMACS_BIN,
+                    "--batch",
+                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
+                        json.dumps(os.path.join(temp_dir, "cache")),
+                    ),
+                    "--eval", "(add-to-list 'load-path {:s})".format(json.dumps(temp_dir)),
+                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                    "--eval", "(progn (require 'sessionpkg)"
+                              " (setq-default elisp-autofmt-load-packages-local (list \"sessionpkg\")))",
+                    source_path,
+                    # Format, then declare the indent the way `eval-buffer` would
+                    # and format again. The file is never written, so its
+                    # modification time cannot report the change.
+                    "--eval", "(progn (elisp-autofmt-buffer)"
+                              " (put 'sessionpkg-mac 'lisp-indent-function 1)"
+                              " (elisp-autofmt-buffer)"
+                              " (write-region nil nil (buffer-file-name) nil 0))",
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            with open(source_path, 'r', encoding='utf-8') as fh:
+                result = fh.read()
+
+        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        self.assertIn("(sessionpkg-mac ((a 1))\n    (list a a))", result)
+
+
+class PackageCacheNotRewritten(unittest.TestCase):
+    """An unchanged package must not have its cache rewritten per format.
+
+    The modification time cannot say whether the cache matches
+    ``load-history``, so it was regenerated on every format, re-serializing
+    and rewriting unchanged definitions on every save - a real cost for a
+    large package, and disk churn for the cache directory.
+    """
+
+    def test_unchanged_defs_are_not_rewritten(self) -> None:
+        """A second format in one session must leave the cache file alone."""
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            with open(os.path.join(temp_dir, "sessionpkg.el"), 'w', encoding='utf-8') as fh:
+                fh.write(PackageDefsFollowTheSession.PACKAGE_SOURCE)
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write("(defun user ()\n  (sessionpkg-mac ((a 1))\n          (list a a)))\n")
+
+            proc = subprocess.run(
+                (
+                    EMACS_BIN,
+                    "--batch",
+                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
+                        json.dumps(os.path.join(temp_dir, "cache")),
+                    ),
+                    "--eval", "(add-to-list 'load-path {:s})".format(json.dumps(temp_dir)),
+                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                    "--eval", "(progn (require 'sessionpkg)"
+                              " (setq-default elisp-autofmt-load-packages-local (list \"sessionpkg\")))",
+                    source_path,
+                    # The inode follows the rename that writes the cache, so
+                    # an equal inode means the second format left it alone.
+                    "--eval", "(progn (elisp-autofmt-buffer)"
+                              " (let* ((cache (car (directory-files"
+                              " elisp-autofmt-cache-directory t \"sessionpkg.*\\\\.json\\\\'\")))"
+                              " (ino (file-attribute-inode-number (file-attributes cache))))"
+                              " (elisp-autofmt-buffer)"
+                              " (princ (format \"same-inode=%S\""
+                              " (equal ino (file-attribute-inode-number (file-attributes cache)))))))",
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        self.assertIn('same-inode=t', proc.stdout)
+
+
 class PackageLoadedMidSession(unittest.TestCase):
     """A package loaded after a format must contribute from then on.
 

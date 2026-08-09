@@ -1077,11 +1077,14 @@ IS-GENERATED is the result of generating it."
      (elisp-autofmt--cache-api-generate-state filename)
      elisp-autofmt--cache-api-generate-failed))))
 
-(defun elisp-autofmt--cache-api-ensure (filename filename-cache-name-only generate-fn)
+(defun elisp-autofmt--cache-api-ensure
+    (filename filename-cache-name-only generate-fn &optional always-generate)
   "Ensure the cache for FILENAME is up to date, generating it when it is not.
 
 FILENAME-CACHE-NAME-ONLY is the cache name (no directory).
 GENERATE-FN is called with the full cache path, returning non-nil on success.
+When ALWAYS-GENERATE is non-nil the modification time is not consulted,
+for definitions whose source is the running Emacs rather than the file.
 
 Return FILENAME-CACHE-NAME-ONLY, which may name a cache that is out of
 date, or nil when there are no definitions to use at all."
@@ -1091,7 +1094,8 @@ date, or nil when there are no definitions to use at all."
 
     (cond
      ;; Up to date, nothing to generate.
-     ((and (elisp-autofmt--cache-api-file-is-complete filename-cache-name-full)
+     ((and (null always-generate)
+           (elisp-autofmt--cache-api-file-is-complete filename-cache-name-full)
            (null
             (elisp-autofmt--cache-api-file-is-older
              filename-cache-name-full
@@ -1182,6 +1186,30 @@ if the definitions could not be generated."
            "--eval"
            "(elisp-autofmt--gen-builtin-defs)")))))))
 
+(defvar elisp-autofmt--cache-api-package-defs-state nil
+  "Cache paths mapped to the definitions state they were written from.
+See `elisp-autofmt--cache-api-ensure-cache-for-package'.")
+
+(defun elisp-autofmt--cache-api-package-defs-state-calc (defs)
+  "Return a value that changes when DEFS would serialize differently.
+
+DEFS is a `load-history' entry. The definitions are listed in it, however
+the `indent' and `doc-string' hints live on each symbol's property list,
+which re-evaluating a `declare' updates with no trace here, so they are
+folded in explicitly. An arity change alone still goes unseen - in
+practice an edited definition is loaded again, which replaces the entry."
+  (declare (important-return-value t))
+  (let ((props nil))
+    (dolist (item defs)
+      (when (consp item)
+        (let ((sym (cdr item)))
+          (when (symbolp sym)
+            (let ((indent (function-get sym 'lisp-indent-function t))
+                  (doc-string (function-get sym 'doc-string-elt t)))
+              (when (or indent doc-string)
+                (push (list sym indent doc-string) props)))))))
+    (sxhash-equal (cons defs props))))
+
 (defun elisp-autofmt--cache-api-ensure-cache-for-package (package-id)
   "Ensure cache for PACKAGE-ID is up to date in CACHE-DIR.
 
@@ -1221,10 +1249,50 @@ found at all), or nil if the definitions could not be generated."
       (elisp-autofmt--message-once "elisp-autofmt: no definitions loaded for %s" package-id)
       'not-loaded)
      (t
-      (elisp-autofmt--cache-api-ensure
-       filename (elisp-autofmt--cache-api-encode-name filename)
-       (lambda (filename-cache-name-full)
-         (elisp-autofmt--cache-api-generate-for-package filename-cache-name-full package-id t)))))))
+      (let* ((filename-cache-name-only (elisp-autofmt--cache-api-encode-name filename))
+             (filename-cache-name-full
+              (file-name-concat elisp-autofmt-cache-directory filename-cache-name-only))
+             ;; Cheap next to serializing: no file is read or written.
+             (defs-state
+              (elisp-autofmt--cache-api-package-defs-state-calc
+               (file-loadhist-lookup package-id))))
+        (cond
+         ;; Written by this session from definitions in this same state, so
+         ;; generating again would write the same bytes. Without this the
+         ;; cache is re-serialized and rewritten on every format (the
+         ;; modification time cannot say whether it matches, see the note
+         ;; on ALWAYS-GENERATE below), a cost per save that grows with the
+         ;; package and churns a cache directory that often lives on a
+         ;; network home.
+         ((and elisp-autofmt--cache-api-package-defs-state
+               (equal
+                defs-state
+                (gethash filename-cache-name-full elisp-autofmt--cache-api-package-defs-state))
+               (elisp-autofmt--cache-api-file-is-complete filename-cache-name-full))
+          filename-cache-name-only)
+         (t
+          (elisp-autofmt--cache-api-ensure
+           filename
+           filename-cache-name-only
+           (lambda (filename-cache-name-full)
+             (let ((is-generated
+                    (elisp-autofmt--cache-api-generate-for-package
+                     filename-cache-name-full package-id t)))
+               ;; Only a completed write records the state, a failure that
+               ;; fell back to an older cache must not read as current.
+               (when is-generated
+                 (unless elisp-autofmt--cache-api-package-defs-state
+                   (setq
+                    elisp-autofmt--cache-api-package-defs-state (make-hash-table :test #'equal)))
+                 (puthash
+                  filename-cache-name-full defs-state elisp-autofmt--cache-api-package-defs-state))
+               is-generated))
+           ;; These come from `load-history', which changes when the package
+           ;; is evaluated and not when its file is written, so the
+           ;; modification time says nothing about whether the cache still
+           ;; matches. It is generated in-process, no sub-process is paid
+           ;; for this.
+           t))))))))
 
 (defun elisp-autofmt--cache-api-ensure-cache-for-filepath (filepath)
   "Generate cache for FILEPATH.
