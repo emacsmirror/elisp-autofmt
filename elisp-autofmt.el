@@ -707,19 +707,22 @@ command can write advisory output and still succeed."
 (defun elisp-autofmt--cache-api-file-is-older-list (file-test file-list)
   "Return t when FILE-TEST is older than any files in FILE-LIST."
   (declare (important-return-value t))
-  (catch 'result
-    (let ((file-test-time (file-attribute-modification-time (file-attributes file-test))))
-      ;; A missing FILE-TEST has no time to compare against, it needs writing.
-      (unless file-test-time
-        (throw 'result t))
-      (dolist (file-new file-list)
-        (let ((file-new-time (file-attribute-modification-time (file-attributes file-new))))
-          ;; A source that isn't there can't make FILE-TEST out of date.
-          ;; Without this `time-less-p' reads the nil as the current time,
-          ;; so the cache is judged stale and regenerated on every call.
-          (when (and file-new-time (time-less-p file-test-time file-new-time))
-            (throw 'result t))))
-      nil)))
+  (let ((file-test-time (file-attribute-modification-time (file-attributes file-test))))
+    (cond
+     ;; A missing FILE-TEST has no time to compare against, it needs writing.
+     ((null file-test-time)
+      t)
+     (t
+      (let ((is-older nil))
+        ;; Stop at the first, the files after it cannot change the result.
+        (while (and file-list (null is-older))
+          (let ((file-new-time
+                 (file-attribute-modification-time (file-attributes (pop file-list)))))
+            ;; A source that isn't there can't make FILE-TEST out of date.
+            ;; Without this `time-less-p' reads the nil as the current time,
+            ;; so the cache is judged stale and regenerated on every call.
+            (setq is-older (and file-new-time (time-less-p file-test-time file-new-time)))))
+        is-older)))))
 
 (defun elisp-autofmt--cache-api-file-is-older (file-test &rest file-list)
   "Return t when FILE-TEST is older than any files in FILE-LIST."
