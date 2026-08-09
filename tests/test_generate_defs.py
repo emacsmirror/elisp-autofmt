@@ -316,6 +316,160 @@ def format_with_fixture(source: str, extra_eval: tuple[str, ...] = ()) -> tuple[
         )
 
 
+# Mis-indented, needing nothing but the built-in definitions to correct.
+FORMAT_RESULT_SOURCE = """\
+(defun user (a b)
+      (+ a b))
+"""
+
+FORMAT_RESULT_FORMATTED = "(defun user (a b)\n  (+ a b))\n"
+
+
+def emacs_format_eval_result(source: str, extra_eval: tuple[str, ...] = ()) -> tuple[str, str]:
+    """Format SOURCE in a batch Emacs, returning what the format call evaluated to.
+
+    Return that value printed, and the ``stderr``.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        if TEMP_LOCAL:
+            temp_dir = TEMP_LOCAL
+
+        source_path = os.path.join(temp_dir, "main.el")
+        with open(source_path, 'w', encoding='utf-8') as fh:
+            fh.write(source)
+
+        import json
+        proc = subprocess.run(
+            (
+                EMACS_BIN,
+                "--batch",
+                "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
+                    json.dumps(os.path.join(temp_dir, "cache")),
+                ),
+                "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+                *extra_eval,
+                source_path,
+                # `buffer-list` order is not the argument order, find the file buffer.
+                "--eval", (
+                    "(dolist (buf (buffer-list))"
+                    "(with-current-buffer buf"
+                    "(when (buffer-file-name)"
+                    "(princ (format \"%S\" (elisp-autofmt-buffer))))))"
+                ),
+            ),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        return proc.stdout, proc.stderr
+
+
+def elisp_autofmt_cmd(filepath: str, home_dir: str, args: tuple[str, ...] = ()) -> tuple[str, str, int]:
+    """Run ``elisp-autofmt-cmd.py`` on FILEPATH, caching under HOME_DIR.
+
+    ``elisp-autofmt-cache-directory`` has no command line option, it derives
+    from ``user-emacs-directory``, so HOME_DIR is what keeps the test off the
+    cache of whoever runs it.
+
+    Return the ``stdout``, the ``stderr`` and the exit-code.
+    """
+    env = os.environ.copy()
+    env["HOME"] = home_dir
+    # `user-emacs-directory' resolves through this before HOME when the
+    # caller's environment exports it (common), reaching the real cache of
+    # whoever runs the tests - reading it, and regenerating over it.
+    env["XDG_CONFIG_HOME"] = os.path.join(home_dir, ".config")
+    proc = subprocess.run(
+        ("python3", os.path.join(BASE_DIR, "elisp-autofmt-cmd.py"), *args, filepath),
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return proc.stdout, proc.stderr, proc.returncode
+
+
+class FormatResultReported(unittest.TestCase):
+    """Formatting must report whether the result was written.
+
+    Callers act on this to tell a formatted buffer from one left as it was,
+    the command line tool exits non-zero on the difference. Every success path
+    returned whatever its last call happened to evaluate to instead, so writing
+    to a file (``write-region`` returns nil) and an already formatted buffer
+    under ``elisp-autofmt-use-diff-range`` both reported failure.
+
+    The command line tool is covered here in its default mode, where the whole
+    of it was broken - the file was written correctly and the exit code then
+    called it a failure.
+    """
+
+    def test_command_line_writes_file(self) -> None:
+        """The default mode must write the file and exit zero."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(FORMAT_RESULT_SOURCE)
+
+            _stdout, stderr, returncode = elisp_autofmt_cmd(source_path, temp_dir)
+            self.assertEqual(returncode, 0, 'formatting failed:\n{:s}'.format(stderr))
+            with open(source_path, 'r', encoding='utf-8') as fh:
+                self.assertEqual(fh.read(), FORMAT_RESULT_FORMATTED)
+
+            # Again, now that there is nothing to change.
+            _stdout, stderr, returncode = elisp_autofmt_cmd(source_path, temp_dir)
+            self.assertEqual(returncode, 0, 'formatting failed:\n{:s}'.format(stderr))
+
+    def test_command_line_continues_past_failure(self) -> None:
+        """A file that fails must not stop the files after it.
+
+        The batch loop signaled at the first failure, so every file after
+        it was left untouched, while nothing named the files skipped - a
+        caller fixing the reported file takes the rest for done.
+        """
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bad_path = os.path.join(temp_dir, "bad.el")
+            good_path = os.path.join(temp_dir, "good.el")
+            with open(bad_path, 'w', encoding='utf-8') as fh:
+                fh.write("(defun broken (\n")
+            with open(good_path, 'w', encoding='utf-8') as fh:
+                fh.write(FORMAT_RESULT_SOURCE)
+
+            # Files are reached in argument order, so the bad file (the
+            # first argument) is the one that must not stop "good.el".
+            _stdout, stderr, returncode = elisp_autofmt_cmd(good_path, temp_dir, (bad_path,))
+            self.assertNotEqual(returncode, 0, 'a failed file must exit non-zero:\n{:s}'.format(stderr))
+            with open(good_path, 'r', encoding='utf-8') as fh:
+                self.assertEqual(fh.read(), FORMAT_RESULT_FORMATTED)
+
+    def test_command_line_stdout(self) -> None:
+        """The ``--stdout`` mode must print the result and exit zero."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(FORMAT_RESULT_SOURCE)
+
+            stdout, stderr, returncode = elisp_autofmt_cmd(source_path, temp_dir, ("--stdout",))
+            self.assertEqual(returncode, 0, 'formatting failed:\n{:s}'.format(stderr))
+            self.assertEqual(stdout, FORMAT_RESULT_FORMATTED)
+
+    def test_diff_range_already_formatted(self) -> None:
+        """A buffer needing no change under a diff range must report written.
+
+        The range is empty in this case, so the branch updating the buffer is
+        skipped, which is what used to decide the result.
+        """
+        stdout, stderr = emacs_format_eval_result(
+            FORMAT_RESULT_FORMATTED,
+            ("--eval", "(setq elisp-autofmt-use-diff-range t)"),
+        )
+        self.assertEqual(stdout, 't', 'reported not written:\n{:s}'.format(stderr))
+
+    def test_buffer_formatted(self) -> None:
+        """A buffer that was re-indented must report written."""
+        stdout, stderr = emacs_format_eval_result(FORMAT_RESULT_SOURCE)
+        self.assertEqual(stdout, 't', 'reported not written:\n{:s}'.format(stderr))
+
+
 class LocalPackagePathColdCache(unittest.TestCase):
     """Formatting must run when a local package path has to generate its cache.
 

@@ -65,19 +65,32 @@ def emacs_elisp_autofmt_file_as_str(
         '--eval', '''
 (progn
  (setq elisp-autofmt-python-bin (getenv "PYTHON_BIN"))
- (let ((use-stdout (string-equal "1" (getenv "USE_STDOUT"))))
+ (let ((use-stdout (string-equal "1" (getenv "USE_STDOUT")))
+       (error-count 0))
    (dolist (buf (buffer-list))
      (with-current-buffer buf
        (when (buffer-file-name)
          (setq buffer-undo-list t) ;; Disable undo.
          (cond
           (use-stdout
-           (elisp-autofmt-buffer)
+           ;; Error out instead of printing the unformatted buffer,
+           ;; which a caller redirecting the output takes for a result.
+           (unless (elisp-autofmt-buffer)
+             (error "elisp-autofmt: unable to format %s!" buffer-file-name))
            (princ (buffer-substring-no-properties (point-min) (point-max))))
           (t
            (princ buffer-file-name)
            (princ "\n")
-           (elisp-autofmt-buffer-to-file))))))))
+           ;; Keep going after a failure. Stopping at the first one left
+           ;; every file after it untouched, with nothing naming the files
+           ;; that were skipped.
+           (condition-case err
+               (elisp-autofmt-buffer-to-file)
+             (error
+              (message "%s" (error-message-string err))
+              (setq error-count (1+ error-count)))))))))
+   (when (< 0 error-count)
+     (error "elisp-autofmt: %d file(s) not formatted!" error-count))))
 ''',
     )
     env = os.environ.copy()
@@ -161,7 +174,9 @@ def main() -> None:
     returncode, stdout, stderr = emacs_elisp_autofmt_file_as_str(args.emacs_bin, args.files, use_stdout)
     if returncode != 0:
         sys.stderr.write(stderr.decode('utf-8'))
-        return
+        # Exit non-zero, returning here reported success for files that were
+        # never formatted, which a caller checking the status takes as done.
+        sys.exit(returncode)
     if stderr:
         sys.stderr.write(stderr.decode('utf-8'))
 

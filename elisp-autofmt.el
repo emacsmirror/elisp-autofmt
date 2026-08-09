@@ -1446,7 +1446,11 @@ Optional argument ASSUME-FILE-NAME overrides the file name used for this buffer.
 
 Argument FMT-REGION-RANGE optionally defines a region to format.
 Argument TO-FILE writes to the file directly, without updating the buffer.
-Argument IS-INTERACTIVE is set when running interactively."
+Argument IS-INTERACTIVE is set when running interactively.
+
+Return non-nil once the formatted result has been written, nil when the
+buffer was left alone.  A buffer that was already formatted counts as
+written, callers use this to know the text is not the unformatted input."
   (declare (important-return-value t))
 
   (unless assume-file-name
@@ -1661,7 +1665,13 @@ Argument IS-INTERACTIVE is set when running interactively."
               (save-restriction
                 (widen)
                 (elisp-autofmt--replace-region-contents-wrapper
-                 (point-min) (point-max) stdout-buffer is-interactive))))))))))))
+                 (point-min) (point-max) stdout-buffer is-interactive))))
+            ;; Every branch above reached the formatted result, report that
+            ;; instead of whatever the last call in each happens to return.
+            ;; `write-region' returns nil, so did an already formatted buffer
+            ;; under `elisp-autofmt-use-diff-range', which callers acting on
+            ;; this took for a failure, see `elisp-autofmt-buffer-to-file'.
+            t))))))))
 
 (defun elisp-autofmt--region (fmt-region-range to-file is-interactive &optional assume-file-name)
   "Auto format the current buffer in FMT-REGION-RANGE.
@@ -1716,11 +1726,15 @@ See `elisp-autofmt--region-impl' for TO-FILE and IS-INTERACTIVE doc-strings."
   "Auto format the current buffer, writing its output to a file.
 
 This is intended for use by batch processing scripts,
-where loading changes back into the buffer is not important."
+where loading changes back into the buffer is not important.
+
+Signals when the buffer could not be formatted, a batch Emacs exits
+non-zero so the caller doesn't take the unformatted text for a result."
   (declare (important-return-value nil))
   (unless buffer-file-name
     (error "A buffer with a valid file-name expected!"))
-  (elisp-autofmt--buffer-impl (current-buffer) nil t nil))
+  (unless (elisp-autofmt--buffer-impl (current-buffer) nil t nil)
+    (error "elisp-autofmt: unable to format %s!" buffer-file-name)))
 
 ;;;###autoload
 (defun elisp-autofmt-buffer ()
