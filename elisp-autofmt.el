@@ -619,7 +619,8 @@ Return a cons cell comprised of the:
 
 Callers use the result to know the output was written, so nil is returned
 both when the command ran and failed and when it could not run at all.
-Any `stderr' is output a message and is interpreted as failure."
+The exit code alone decides this, `stderr' is messaged either way since a
+command can write advisory output and still succeed."
   (declare (important-return-value t))
 
   (when elisp-autofmt-debug-extra-info
@@ -636,11 +637,15 @@ Any `stderr' is output a message and is interpreted as failure."
 
           (when stderr-as-string
             (cond
-             (exit-code
-              (elisp-autofmt--message-once "elisp-autofmt: error output\n%s" stderr-as-string))
+             ;; Advisory output beside a good result, or the error text from
+             ;; emacs when the program could not run at all (not multi-line).
+             ;; Neither is the command failing, so neither is labeled as
+             ;; error output - the docstring promises a command can write
+             ;; advisory output and still succeed.
+             ((or (null exit-code) (and (integerp exit-code) (zerop exit-code)))
+              (elisp-autofmt--message-once "elisp-autofmt: %s" stderr-as-string))
              (t
-              ;; The program could not run, this error is from emacs (not multi-line).
-              (elisp-autofmt--message-once "elisp-autofmt: %s" stderr-as-string))))
+              (elisp-autofmt--message-once "elisp-autofmt: error output\n%s" stderr-as-string))))
 
           ;; Calling the process is completed.
           (cond
@@ -1523,8 +1528,14 @@ Argument IS-INTERACTIVE is set when running interactively."
                       proc-id command-with-args (current-buffer) stdout-buffer)))
 
           ;; Calling the process is completed.
+          ;;
+          ;; The exit code decides this, not whether anything was written to the
+          ;; `stderr'. Advisory output (an unknown hint in a definitions file for
+          ;; e.g.) accompanies a perfectly good result, and discarding it left
+          ;; the buffer unformatted on every save with the formatter reporting
+          ;; success. Anything the caller must act on exits non-zero.
           (cond
-           ((or (null (eq exit-code 2)) stderr-as-string)
+           ((null (eq exit-code 2))
             (cond
              (stderr-as-string
               (cond
@@ -1548,6 +1559,9 @@ Argument IS-INTERACTIVE is set when running interactively."
                        exit-code))
             nil)
            (t
+            ;; The result is good, the output is advisory, still show it once.
+            (when stderr-as-string
+              (elisp-autofmt--message-once "elisp-autofmt: %s" stderr-as-string))
             (cond
              (to-file
               (with-current-buffer stdout-buffer

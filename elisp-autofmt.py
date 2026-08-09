@@ -977,9 +977,13 @@ class FmtDefs:
         self.fn_arity = {k: v for k, v in fn_arity.items() if k in fn_used}
         fn_arity.clear()
 
-    def from_json_files(self, fmt_defs: Iterable[str]) -> None:
+    def from_json_files(self, fmt_defs: Iterable[str], cache_dir: str = '') -> None:
         '''
         Load definitions from JSON files.
+
+        ``cache_dir`` is the directory holding generated (disposable)
+        definitions, a file inside it that fails to parse is removed so the
+        next run regenerates it.
         '''
         import json
         for filepath in fmt_defs:
@@ -987,8 +991,26 @@ class FmtDefs:
                 try:
                     fh_as_json = json.load(fh)
                 except Exception as ex:  # pylint: disable=W0703
-                    sys.stderr.write('JSON definition: error ({:s}) parsing {!r}!\n'.format(str(ex), filepath))
-                    continue
+                    # Failing here means formatting without definitions the
+                    # caller asked for, which silently collapses indentation
+                    # that depends on them. Unlike the warnings below this
+                    # must not be recoverable, the caller needs to know the
+                    # result would be wrong.
+                    msg = 'JSON definition: error ({:s}) parsing {!r}!'.format(str(ex), filepath)
+                    # A cache damaged in the middle with its tail intact passes
+                    # the completeness check on the EMACS side, so it is never
+                    # regenerated and this error would repeat on every run,
+                    # with deleting the file by hand the only way out. The
+                    # cache is disposable by definition, remove it so the next
+                    # run regenerates it. Anything outside the cache directory
+                    # (the bundled overrides for e.g.) is not ours to remove.
+                    if cache_dir and os.path.dirname(os.path.abspath(filepath)) == os.path.abspath(cache_dir):
+                        try:
+                            os.remove(filepath)
+                            msg += ' Removed the damaged cache, the next run regenerates it.'
+                        except OSError:
+                            pass
+                    raise FmtException(msg) from ex
 
                 for key in fh_as_json:
                     if key != 'functions':
@@ -3734,10 +3756,19 @@ def main() -> None:
     defs_orig = FmtDefs(fn_arity={})
 
     if args.fmt_defs:
-        defs_orig.from_json_files(
-            os.path.join(args.fmt_defs_dir, filename) if (os.sep not in filename) else filename
-            for filename in args.fmt_defs.split(os.pathsep)
-        )
+        try:
+            defs_orig.from_json_files(
+                (
+                    os.path.join(args.fmt_defs_dir, filename) if (os.sep not in filename) else filename
+                    for filename in args.fmt_defs.split(os.pathsep)
+                ),
+                cache_dir=args.fmt_defs_dir,
+            )
+        except FmtException as ex:
+            # Report it the way a malformed input file is reported,
+            # a trace-back here is noise, the message names the file.
+            sys.stderr.write('Error: {:s}\n'.format(str(ex)))
+            sys.exit(1)
 
     count_files_error = 0
     count_files_total = 0

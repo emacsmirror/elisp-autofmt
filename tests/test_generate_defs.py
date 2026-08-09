@@ -545,6 +545,101 @@ class LocalPackageStaleCacheFallback(unittest.TestCase):
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
 
+class AdvisoryOutputFormats(unittest.TestCase):
+    """Advisory output must not throw away a good result.
+
+    Any ``stderr`` at all was read as failure, so a definitions file holding
+    a hint the formatter does not know left the buffer unformatted on every
+    save even though the formatter exited successfully.
+    """
+
+    # A valid entry the formatter warns about but can work around.
+    UNKNOWN_HINT_DEFS = '{"functions": {"fixture-indent": ["macro", 1, "many", {"future-hint": 1, "indent": 1}]}}\n'
+
+    def test_unknown_hint_still_formats(self) -> None:
+        """A warning about a definition must not stop the format."""
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            cache_dir = os.path.join(temp_dir, "cache")
+            os.makedirs(cache_dir, exist_ok=True)
+            defs_name = "extra.json"
+            with open(os.path.join(cache_dir, defs_name), 'w', encoding='utf-8') as fh:
+                fh.write(self.UNKNOWN_HINT_DEFS)
+
+            source_path = os.path.join(temp_dir, "main.el")
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(LOCAL_PACKAGE_USER_HEAD)
+
+            result, stderr, returncode = emacs_format_file(
+                source_path,
+                cache_dir,
+                (
+                    "--eval",
+                    "(advice-add 'elisp-autofmt--cache-api-cache-update :filter-return"
+                    " (lambda (r) (append r (list {:s}))))".format(json.dumps(defs_name)),
+                ),
+            )
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        # The warning was shown, and the definitions still applied.
+        self.assertIn('unexpected hint', stderr)
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+
+class AdvisoryGenerationOutput(unittest.TestCase):
+    """Advisory output from a successful generation must not read as failure.
+
+    The exit code already decides success, but any ``stderr`` from a
+    generation that succeeded was labeled as error output, so a warning
+    beside a good cache reported a working setup as broken.
+    """
+
+    # Writes a note to the `stderr` and runs the real Python unchanged.
+    ADVISORY_WRAPPER = """\
+#!/bin/sh
+echo "advisory note" >&2
+exec {python:s} "$@"
+"""
+
+    def test_advisory_output_not_an_error(self) -> None:
+        """A successful generation's ``stderr`` must not be labeled an error."""
+        if os.name != 'posix':
+            self.skipTest('needs a POSIX shell')
+        import sys
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            wrapper = os.path.join(temp_dir, "python-wrapper")
+            with open(wrapper, 'w', encoding='utf-8') as fh:
+                fh.write(self.ADVISORY_WRAPPER.format(python=sys.executable))
+            os.chmod(wrapper, 0o755)
+
+            source_path = os.path.join(temp_dir, "main.el")
+            for filepath, text in (
+                    (os.path.join(temp_dir, "fixture.el"), LOCAL_PACKAGE_SOURCE),
+                    (source_path, LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL),
+            ):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            result, stderr, returncode = emacs_format_file(
+                source_path,
+                os.path.join(temp_dir, "cache"),
+                ("--eval", '(setq elisp-autofmt-python-bin "{:s}")'.format(wrapper)),
+            )
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertIn('advisory note', stderr)
+        self.assertNotIn('error output', stderr)
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+
 class TruncatedCacheRecovers(unittest.TestCase):
     """A cache left truncated must be regenerated, not reused forever.
 
@@ -585,6 +680,65 @@ class TruncatedCacheRecovers(unittest.TestCase):
             with open(source_path, 'w', encoding='utf-8') as fh:
                 fh.write(source)
 
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+
+class CorruptCacheRecovers(unittest.TestCase):
+    """A cache damaged in the middle must recover, not fail on every run.
+
+    The completeness check reads only the tail, so a cache corrupted in the
+    body with its closing braces intact passed as complete and fresh. It was
+    never regenerated and every run failed parsing it, with deleting the
+    file by hand the only way out.
+    """
+
+    def test_damaged_cache_is_regenerated(self) -> None:
+        """The failing run must remove the damaged cache so the next recovers."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            if TEMP_LOCAL:
+                temp_dir = TEMP_LOCAL
+
+            source_path = os.path.join(temp_dir, "main.el")
+            cache_dir = os.path.join(temp_dir, "cache")
+            source = LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL
+            for filepath, text in (
+                    (os.path.join(temp_dir, "fixture.el"), LOCAL_PACKAGE_SOURCE),
+                    (source_path, source),
+            ):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+            self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+            self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
+
+            # Damage the middle of the fixture's cache, keeping the tail the
+            # completeness check reads. Its modification time stays newer
+            # than the source, so nothing else regenerates it.
+            cache_names = [n for n in os.listdir(cache_dir) if n.endswith('.external.json')]
+            self.assertEqual(len(cache_names), 1)
+            cache_path = os.path.join(cache_dir, cache_names[0])
+            with open(cache_path, 'r', encoding='utf-8') as fh:
+                text = fh.read()
+            # A raw control character is invalid JSON inside and outside a
+            # string alike, so this breaks the parse wherever it lands.
+            with open(cache_path, 'w', encoding='utf-8') as fh:
+                fh.write(text[:len(text) // 2] + '\x01' + text[len(text) // 2:])
+
+            with open(source_path, 'w', encoding='utf-8') as fh:
+                fh.write(source)
+
+            # This run fails to parse and removes the damaged cache.
+            result, stderr, returncode = emacs_format_file(source_path, cache_dir)
+            self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+            self.assertIn('JSON definition: error', stderr)
+            self.assertNotIn(LOCAL_PACKAGE_FORMATTED, result)
+            self.assertNotIn(cache_names[0], os.listdir(cache_dir))
+
+            # The next run regenerates it and formats.
             result, stderr, returncode = emacs_format_file(source_path, cache_dir)
 
         self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
