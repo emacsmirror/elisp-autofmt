@@ -90,6 +90,36 @@ def generate_defs_builtin_as_json() -> Dict[Any, Any]:
     return result
 
 
+def emacs_format_file(
+        source_path: str,
+        cache_dir: str,
+        extra_eval: tuple[str, ...] = (),
+) -> tuple[str, str, int]:
+    """Format SOURCE_PATH in a batch Emacs using CACHE_DIR for its definitions.
+
+    Return the resulting text, the ``stderr`` and the exit-code.
+    """
+    import json
+
+    proc = subprocess.run(
+        (
+            EMACS_BIN,
+            "--batch",
+            "--eval", "(setq enable-local-variables :safe)",
+            "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(json.dumps(cache_dir)),
+            "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
+            *extra_eval,
+            source_path,
+            "--eval", "(progn (elisp-autofmt-buffer) (write-region nil nil (buffer-file-name) nil 0))",
+        ),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    with open(source_path, 'r', encoding='utf-8') as fh:
+        return fh.read(), proc.stderr, proc.returncode
+
+
 class SimpleTestBuiltinPackage_SubrX(unittest.TestCase):
     def test_check_simple(self) -> None:
         data = generate_defs_package_as_json("subr-x")
@@ -171,6 +201,39 @@ LOCAL_PACKAGE_FORMATTED = "(fixture-indent ((a 1))\n    (list a a))"
 LOCAL_PACKAGE_PAD_NUM = 2000
 
 
+def format_with_fixture(source: str, extra_eval: tuple[str, ...] = ()) -> tuple[str, str, int]:
+    """Format SOURCE as "main.el", written beside "fixture.el".
+
+    Return the resulting text, the ``stderr`` and the exit-code.
+
+    Neither name is an argument. "fixture.el" is named by the local variables
+    in every ``LOCAL_PACKAGE_USER_TAIL*`` and by ``(provide 'fixture)`` in
+    ``LOCAL_PACKAGE_SOURCE``, so it belongs to that data rather than to this
+    function. Passing a name that did not match would leave the entry pointing
+    at a file that is not there, which is the failure some of these tests
+    induce on purpose, so they would keep passing for the wrong reason.
+    Nothing refers to "main.el", it is only the file being formatted.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        if TEMP_LOCAL:
+            temp_dir = TEMP_LOCAL
+
+        source_path = os.path.join(temp_dir, "main.el")
+        for filepath, text in (
+                (os.path.join(temp_dir, "fixture.el"), LOCAL_PACKAGE_SOURCE),
+                (source_path, source),
+        ):
+            with open(filepath, 'w', encoding='utf-8') as fh:
+                fh.write(text)
+
+        return emacs_format_file(
+            source_path,
+            # A directory that does not exist yet, so the cache is always cold.
+            os.path.join(temp_dir, "cache"),
+            extra_eval,
+        )
+
+
 class LocalPackagePathColdCache(unittest.TestCase):
     """Formatting must run when a local package path has to generate its cache.
 
@@ -190,8 +253,6 @@ class LocalPackagePathColdCache(unittest.TestCase):
         The input is mis-indented on purpose. A failure here leaves the buffer
         untouched, so an already formatted input would pass either way.
         """
-        import json
-
         pad = ''.join(
             '(defun pad-{:d} ()\n  (list 1 2 3))\n'.format(i)
             for i in range(LOCAL_PACKAGE_PAD_NUM)
@@ -199,35 +260,10 @@ class LocalPackagePathColdCache(unittest.TestCase):
         source = LOCAL_PACKAGE_USER_HEAD + pad + LOCAL_PACKAGE_USER_TAIL
         self.assertGreater(len(source), 65536, 'padding no longer exceeds the pipe capacity')
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            if TEMP_LOCAL:
-                temp_dir = TEMP_LOCAL
-            for name, text in (("fixture.el", LOCAL_PACKAGE_SOURCE), ("main.el", source)):
-                with open(os.path.join(temp_dir, name), 'w', encoding='utf-8') as fh:
-                    fh.write(text)
-            source_path = os.path.join(temp_dir, "main.el")
-            # A directory that does not exist yet, so the cache is always cold.
-            cache_dir = os.path.join(temp_dir, "cache")
+        result, stderr, returncode = format_with_fixture(source)
 
-            proc = subprocess.run(
-                (
-                    EMACS_BIN,
-                    "--batch",
-                    "--eval", "(setq enable-local-variables :safe)",
-                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(json.dumps(cache_dir)),
-                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
-                    source_path,
-                    "--eval", "(progn (elisp-autofmt-buffer) (save-buffer))",
-                ),
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
-            self.assertEqual(proc.stderr, '')
-
-            with open(source_path, 'r', encoding='utf-8') as fh:
-                result = fh.read()
-
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertEqual(stderr, '')
         # The mis-indentation was corrected using the macro's `(declare (indent 1))`,
         # which only happens when the definitions were generated and read back.
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
@@ -241,48 +277,15 @@ class LocalPackagePathFailure(unittest.TestCase):
     program that cannot be spawned at all must be reported rather than signaled.
     """
 
-    @staticmethod
-    def _run(tail: str, extra_eval: tuple[str, ...] = ()) -> tuple[str, str, int]:
-        """Format a buffer using TAIL as its local variables, return the result."""
-        import json
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            if TEMP_LOCAL:
-                temp_dir = TEMP_LOCAL
-
-            source = LOCAL_PACKAGE_USER_HEAD + tail
-            for name, text in (("fixture.el", LOCAL_PACKAGE_SOURCE), ("main.el", source)):
-                with open(os.path.join(temp_dir, name), 'w', encoding='utf-8') as fh:
-                    fh.write(text)
-            source_path = os.path.join(temp_dir, "main.el")
-            # A directory that does not exist yet, so the cache is always cold.
-            cache_dir = os.path.join(temp_dir, "cache")
-
-            proc = subprocess.run(
-                (
-                    EMACS_BIN,
-                    "--batch",
-                    "--eval", "(setq enable-local-variables :safe)",
-                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(json.dumps(cache_dir)),
-                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
-                    *extra_eval,
-                    source_path,
-                    "--eval", "(progn (elisp-autofmt-buffer) (write-region nil nil (buffer-file-name) nil 0))",
-                ),
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            with open(source_path, 'r', encoding='utf-8') as fh:
-                return fh.read(), proc.stderr, proc.returncode
-
     def test_missing_path_still_formats(self) -> None:
         """A path that cannot be read must not stop the other definitions loading.
 
         Returning the cache name for a failed run passed the formatter a file that
         was never written, which failed the whole run, leaving the buffer as-is.
         """
-        result, _stderr, returncode = self._run(LOCAL_PACKAGE_USER_TAIL_PARTIAL)
+        result, _stderr, returncode = format_with_fixture(
+            LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_PARTIAL,
+        )
         self.assertEqual(returncode, 0)
         # Formatted using `fixture.el', whose cache was generated even though
         # the entry beside it failed.
@@ -294,7 +297,9 @@ class LocalPackagePathFailure(unittest.TestCase):
         ``find-library-name`` signals for an unknown name, which escaped as an
         unhandled error, the same symptom a missing path used to produce.
         """
-        result, stderr, returncode = self._run(LOCAL_PACKAGE_USER_TAIL_UNKNOWN)
+        result, stderr, returncode = format_with_fixture(
+            LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL_UNKNOWN,
+        )
         self.assertEqual(returncode, 0)
         self.assertIn('unable to find library', stderr)
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
@@ -306,8 +311,8 @@ class LocalPackagePathFailure(unittest.TestCase):
         this escaped as an unhandled error with a backtrace, aborting the
         command (and the save when formatting on save).
         """
-        _result, stderr, returncode = self._run(
-            LOCAL_PACKAGE_USER_TAIL,
+        _result, stderr, returncode = format_with_fixture(
+            LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL,
             ("--eval", '(setq elisp-autofmt-python-bin "/nonexistent/python3")'),
         )
         self.assertEqual(returncode, 0)
@@ -339,13 +344,14 @@ class CacheDirectoryUnwritable(unittest.TestCase):
 
     def test_unwritable_cache_still_formats(self) -> None:
         """A read-only cache directory must not stop the buffer formatting."""
-        import json
-
         if os.name != 'posix':
             self.skipTest('needs POSIX directory permissions')
         if os.geteuid() == 0:
             self.skipTest('root ignores directory permissions')
 
+        # Deliberately not honoring `TEMP_LOCAL' as the others do, a read-only
+        # directory left behind in a persistent path is worse than losing the
+        # debug override for this one test.
         with tempfile.TemporaryDirectory() as temp_dir:
             source_path = os.path.join(temp_dir, "main.el")
             with open(source_path, 'w', encoding='utf-8') as fh:
@@ -355,29 +361,14 @@ class CacheDirectoryUnwritable(unittest.TestCase):
             os.mkdir(cache_dir)
             os.chmod(cache_dir, 0o500)
             try:
-                proc = subprocess.run(
-                    (
-                        EMACS_BIN,
-                        "--batch",
-                        "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(json.dumps(cache_dir)),
-                        "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
-                        source_path,
-                        "--eval", "(progn (elisp-autofmt-buffer) (write-region nil nil (buffer-file-name) nil 0))",
-                    ),
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
+                result, stderr, returncode = emacs_format_file(source_path, cache_dir)
             finally:
                 # Let `TemporaryDirectory' clean up.
                 os.chmod(cache_dir, 0o700)
 
-            with open(source_path, 'r', encoding='utf-8') as fh:
-                result = fh.read()
-
-        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(returncode, 0)
         # A cache name that was never written reached the formatter.
-        self.assertNotIn('Traceback', proc.stderr)
+        self.assertNotIn('Traceback', stderr)
         self.assertEqual(result, UNWRITABLE_EXPECT)
 
 
