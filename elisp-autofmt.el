@@ -745,24 +745,15 @@ Signals when FILEPATH cannot be written."
 
   ;; There are many other properties, however they don't relate to formatting so much.
   (let ((properties nil))
-    (let ((val (function-get sym-id 'lisp-indent-function t)))
-      (when val
-        (cond
-         ((numberp val)
-          (push (format "\"indent\": %d" val) properties))
-         ((symbolp val)
-          ;; Perform the lookup here, avoid the burden on the caller having to check!
+    (pcase-dolist (`(,prop-name . ,prop-id)
+                   (list
+                    (cons "indent" 'lisp-indent-function) (cons "doc-string" 'doc-string-elt)))
+      (let ((val (function-get sym-id prop-id t)))
+        ;; Only a number or a symbol has a representation here,
+        ;; `lisp-indent-function' may hold a function for e.g.
+        (when (or (numberp val) (and val (symbolp val)))
           (push
-           (concat "\"indent\": " (elisp-autofmt--json-string (symbol-name val))) properties)))))
-
-    (let ((val (function-get sym-id 'doc-string-elt t)))
-      (when val
-        (cond
-         ((numberp val)
-          (push (format "\"doc-string\": %d" val) properties))
-         ((symbolp val)
-          (push (concat "\"doc-string\": " (elisp-autofmt--json-string (symbol-name val)))
-                properties)))))
+           (concat "\"" prop-name "\": " (elisp-autofmt--cache-api-val-as-str val)) properties))))
 
     ;; Write the printed representation, not `symbol-name'. Definitions are
     ;; looked up by the text as it appears in the source, where a name holding
