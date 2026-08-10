@@ -94,12 +94,20 @@ def emacs_format_file(
         source_path: str,
         cache_dir: str,
         extra_eval: tuple[str, ...] = (),
+        final_eval: str = "",
 ) -> tuple[str, str, int]:
     """Format SOURCE_PATH in a batch Emacs using CACHE_DIR for its definitions.
+
+    ``extra_eval`` runs before SOURCE_PATH is visited. ``final_eval``
+    replaces the format-and-write step for tests driving that themselves,
+    so the shared invocation is not repeated per test.
 
     Return the resulting text, the ``stderr`` and the exit-code.
     """
     import json
+
+    if not final_eval:
+        final_eval = "(progn (elisp-autofmt-buffer) (write-region nil nil (buffer-file-name) nil 0))"
 
     proc = subprocess.run(
         (
@@ -110,7 +118,7 @@ def emacs_format_file(
             "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
             *extra_eval,
             source_path,
-            "--eval", "(progn (elisp-autofmt-buffer) (write-region nil nil (buffer-file-name) nil 0))",
+            "--eval", final_eval,
         ),
         check=False,
         capture_output=True,
@@ -783,7 +791,6 @@ class AbandonedTemporariesRemoved(unittest.TestCase):
 
     def test_stale_temporary_is_removed(self) -> None:
         """An old temporary goes, one being written right now stays."""
-        import json
         import time
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -861,34 +868,24 @@ class PackageDefsFollowTheSession(unittest.TestCase):
             with open(source_path, 'w', encoding='utf-8') as fh:
                 fh.write("(defun user ()\n  (sessionpkg-mac ((a 1))\n          (list a a)))\n")
 
-            proc = subprocess.run(
+            result, stderr, returncode = emacs_format_file(
+                source_path,
+                os.path.join(temp_dir, "cache"),
                 (
-                    EMACS_BIN,
-                    "--batch",
-                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
-                        json.dumps(os.path.join(temp_dir, "cache")),
-                    ),
                     "--eval", "(add-to-list 'load-path {:s})".format(json.dumps(temp_dir)),
-                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
                     "--eval", "(progn (require 'sessionpkg)"
                               " (setq-default elisp-autofmt-load-packages-local (list \"sessionpkg\")))",
-                    source_path,
-                    # Format, then declare the indent the way `eval-buffer` would
-                    # and format again. The file is never written, so its
-                    # modification time cannot report the change.
-                    "--eval", "(progn (elisp-autofmt-buffer)"
-                              " (put 'sessionpkg-mac 'lisp-indent-function 1)"
-                              " (elisp-autofmt-buffer)"
-                              " (write-region nil nil (buffer-file-name) nil 0))",
                 ),
-                check=False,
-                capture_output=True,
-                text=True,
+                # Format, then declare the indent the way `eval-buffer` would
+                # and format again. The file is never written, so its
+                # modification time cannot report the change.
+                final_eval="(progn (elisp-autofmt-buffer)"
+                           " (put 'sessionpkg-mac 'lisp-indent-function 1)"
+                           " (elisp-autofmt-buffer)"
+                           " (write-region nil nil (buffer-file-name) nil 0))",
             )
-            with open(source_path, 'r', encoding='utf-8') as fh:
-                result = fh.read()
 
-        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
         self.assertIn("(sessionpkg-mac ((a 1))\n    (list a a))", result)
 
 
@@ -915,35 +912,33 @@ class PackageCacheNotRewritten(unittest.TestCase):
             with open(source_path, 'w', encoding='utf-8') as fh:
                 fh.write("(defun user ()\n  (sessionpkg-mac ((a 1))\n          (list a a)))\n")
 
-            proc = subprocess.run(
+            marker_path = os.path.join(temp_dir, "same-inode")
+            _result, stderr, returncode = emacs_format_file(
+                source_path,
+                os.path.join(temp_dir, "cache"),
                 (
-                    EMACS_BIN,
-                    "--batch",
-                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
-                        json.dumps(os.path.join(temp_dir, "cache")),
-                    ),
                     "--eval", "(add-to-list 'load-path {:s})".format(json.dumps(temp_dir)),
-                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
                     "--eval", "(progn (require 'sessionpkg)"
                               " (setq-default elisp-autofmt-load-packages-local (list \"sessionpkg\")))",
-                    source_path,
-                    # The inode follows the rename that writes the cache, so
-                    # an equal inode means the second format left it alone.
-                    "--eval", "(progn (elisp-autofmt-buffer)"
-                              " (let* ((cache (car (directory-files"
-                              " elisp-autofmt-cache-directory t \"sessionpkg.*\\\\.json\\\\'\")))"
-                              " (ino (file-attribute-inode-number (file-attributes cache))))"
-                              " (elisp-autofmt-buffer)"
-                              " (princ (format \"same-inode=%S\""
-                              " (equal ino (file-attribute-inode-number (file-attributes cache)))))))",
                 ),
-                check=False,
-                capture_output=True,
-                text=True,
+                # The inode follows the rename that writes the cache, so
+                # an equal inode means the second format left it alone.
+                final_eval=(
+                    "(progn (elisp-autofmt-buffer)"
+                    " (let* ((cache (car (directory-files"
+                    " elisp-autofmt-cache-directory t \"sessionpkg.*\\\\.json\\\\'\")))"
+                    " (ino (file-attribute-inode-number (file-attributes cache))))"
+                    " (elisp-autofmt-buffer)"
+                    " (write-region (format \"same-inode=%S\""
+                    " (equal ino (file-attribute-inode-number (file-attributes cache))))"
+                    " nil {:s} nil 0)))"
+                ).format(json.dumps(marker_path)),
             )
+            with open(marker_path, 'r', encoding='utf-8') as fh:
+                marker = fh.read()
 
-        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
-        self.assertIn('same-inode=t', proc.stdout)
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertEqual(marker, 'same-inode=t')
 
 
 class PackageLoadedMidSession(unittest.TestCase):
@@ -979,34 +974,24 @@ class PackageLoadedMidSession(unittest.TestCase):
             with open(source_path, 'w', encoding='utf-8') as fh:
                 fh.write("(defun user ()\n  (latepkg-mac ((a 1))\n          (list a a)))\n")
 
-            proc = subprocess.run(
+            result, stderr, returncode = emacs_format_file(
+                source_path,
+                os.path.join(temp_dir, "cache"),
                 (
-                    EMACS_BIN,
-                    "--batch",
-                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
-                        json.dumps(os.path.join(temp_dir, "cache")),
-                    ),
                     "--eval", "(add-to-list 'load-path {:s})".format(json.dumps(temp_dir)),
-                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
                     "--eval", "(setq-default elisp-autofmt-load-packages-local (list \"latepkg\"))",
-                    source_path,
-                    # Format before the package is loaded, load it, format again.
-                    # The second format failing quietly is the defect this
-                    # covers, so its result must not be discarded.
-                    "--eval", "(progn (elisp-autofmt-buffer)"
-                              " (require 'latepkg)"
-                              " (unless (elisp-autofmt-buffer)"
-                              " (error \"the second format did not run\"))"
-                              " (write-region nil nil (buffer-file-name) nil 0))",
                 ),
-                check=False,
-                capture_output=True,
-                text=True,
+                # Format before the package is loaded, load it, format again.
+                # The second format failing quietly is the defect this
+                # covers, so its result must not be discarded.
+                final_eval="(progn (elisp-autofmt-buffer)"
+                           " (require 'latepkg)"
+                           " (unless (elisp-autofmt-buffer)"
+                           " (error \"the second format did not run\"))"
+                           " (write-region nil nil (buffer-file-name) nil 0))",
             )
-            with open(source_path, 'r', encoding='utf-8') as fh:
-                result = fh.read()
 
-        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
         self.assertIn("(latepkg-mac ((a 1))\n    (list a a))", result)
 
 
@@ -1043,27 +1028,16 @@ class FailedGenerationNotRetried(unittest.TestCase):
                 with open(filepath, 'w', encoding='utf-8') as fh:
                     fh.write(text)
 
-            proc = subprocess.run(
-                (
-                    EMACS_BIN,
-                    "--batch",
-                    "--eval", "(setq enable-local-variables :safe)",
-                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
-                        json.dumps(os.path.join(temp_dir, "cache")),
-                    ),
-                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
-                    "--eval", "(setq elisp-autofmt-python-bin {:s})".format(json.dumps(wrapper)),
-                    source_path,
-                    "--eval", "(progn (elisp-autofmt-buffer) (elisp-autofmt-buffer))",
-                ),
-                check=False,
-                capture_output=True,
-                text=True,
+            _result, stderr, returncode = emacs_format_file(
+                source_path,
+                os.path.join(temp_dir, "cache"),
+                ("--eval", "(setq elisp-autofmt-python-bin {:s})".format(json.dumps(wrapper))),
+                final_eval="(progn (elisp-autofmt-buffer) (elisp-autofmt-buffer))",
             )
             with open(log_path, 'r', encoding='utf-8') as fh:
                 runs = fh.read().split()
 
-        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
         self.assertEqual(len(runs), 1)
 
 
@@ -1433,8 +1407,6 @@ class DiagnosticRepeats(unittest.TestCase):
 
     def test_missing_path_reports_once(self) -> None:
         """Two formats in one session must report the missing entry once."""
-        import json
-
         with tempfile.TemporaryDirectory() as temp_dir:
             if TEMP_LOCAL:
                 temp_dir = TEMP_LOCAL
@@ -1447,26 +1419,16 @@ class DiagnosticRepeats(unittest.TestCase):
                 with open(filepath, 'w', encoding='utf-8') as fh:
                     fh.write(text)
 
-            proc = subprocess.run(
-                (
-                    EMACS_BIN,
-                    "--batch",
-                    "--eval", "(setq enable-local-variables :safe)",
-                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
-                        json.dumps(os.path.join(temp_dir, "cache")),
-                    ),
-                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
-                    source_path,
-                    # Twice, the second is what used to repeat the message.
-                    "--eval", "(progn (elisp-autofmt-buffer) (elisp-autofmt-buffer))",
-                ),
-                check=False,
-                capture_output=True,
-                text=True,
+            _result, stderr, returncode = emacs_format_file(
+                source_path,
+                os.path.join(temp_dir, "cache"),
+                (),
+                # Twice, the second is what used to repeat the message.
+                final_eval="(progn (elisp-autofmt-buffer) (elisp-autofmt-buffer))",
             )
 
-        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
-        self.assertEqual(proc.stderr.count('unable to find file'), 1)
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
+        self.assertEqual(stderr.count('unable to find file'), 1)
 
     def test_generation_failure_reports_once(self) -> None:
         """A source that fails to parse must report its error once, not per format.
@@ -1474,8 +1436,6 @@ class DiagnosticRepeats(unittest.TestCase):
         A file being edited is unbalanced most of the time, and the whole
         Python trace-back was printed on every save.
         """
-        import json
-
         with tempfile.TemporaryDirectory() as temp_dir:
             if TEMP_LOCAL:
                 temp_dir = TEMP_LOCAL
@@ -1489,29 +1449,19 @@ class DiagnosticRepeats(unittest.TestCase):
                 with open(filepath, 'w', encoding='utf-8') as fh:
                     fh.write(text)
 
-            proc = subprocess.run(
-                (
-                    EMACS_BIN,
-                    "--batch",
-                    "--eval", "(setq enable-local-variables :safe)",
-                    "--eval", "(setq elisp-autofmt-cache-directory {:s})".format(
-                        json.dumps(os.path.join(temp_dir, "cache")),
-                    ),
-                    "--load", os.path.join(BASE_DIR, "elisp-autofmt.el"),
-                    source_path,
-                    "--eval", "(progn (elisp-autofmt-buffer) (elisp-autofmt-buffer))",
-                ),
-                check=False,
-                capture_output=True,
-                text=True,
+            _result, stderr, returncode = emacs_format_file(
+                source_path,
+                os.path.join(temp_dir, "cache"),
+                (),
+                final_eval="(progn (elisp-autofmt-buffer) (elisp-autofmt-buffer))",
             )
 
-        self.assertEqual(proc.returncode, 0, 'emacs failed:\n{:s}'.format(proc.stderr))
+        self.assertEqual(returncode, 0, 'emacs failed:\n{:s}'.format(stderr))
         # Count the prefix, one trace-back holds the message itself twice
         # (the `raise` line it echoes, then the exception).
-        self.assertIn('unbalanced S-expressions', proc.stderr)
-        self.assertEqual(proc.stderr.count('elisp-autofmt: error output'), 1)
-        self.assertEqual(proc.stderr.count('failed with exit code'), 1)
+        self.assertIn('unbalanced S-expressions', stderr)
+        self.assertEqual(stderr.count('elisp-autofmt: error output'), 1)
+        self.assertEqual(stderr.count('failed with exit code'), 1)
 
     def test_two_buffers_report_once_each(self) -> None:
         """Alternating saves of two buffers must not repeat their reports.
