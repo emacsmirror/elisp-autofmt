@@ -1345,6 +1345,34 @@ class LocalPackagePathParentRelative(unittest.TestCase):
         self.assertIn(LOCAL_PACKAGE_FORMATTED, result)
 
 
+class DefinitionsOverrideOrder(unittest.TestCase):
+    """User definitions must come after the built-ins so they win.
+
+    The formatter reads the definition files in order with the last read
+    winning, and the built-in definitions were emitted last, so a package
+    or local file redefining a built-in name had its declared layout
+    silently replaced by the built-in's.
+    """
+
+    def test_user_defs_follow_builtins(self) -> None:
+        """The command line must order built-ins, overrides, then user files."""
+        import re
+
+        _result, stderr, returncode = format_with_fixture(
+            LOCAL_PACKAGE_USER_HEAD + LOCAL_PACKAGE_USER_TAIL,
+            ("--eval", "(setq elisp-autofmt-debug-extra-info t)"),
+        )
+        self.assertEqual(returncode, 0)
+        match = re.search(r'--fmt-defs=(\S+)', stderr)
+        self.assertIsNotNone(match, 'no --fmt-defs in:\n{:s}'.format(stderr))
+        assert match is not None
+        defs = match.group(1).split(os.pathsep)
+        self.assertGreaterEqual(len(defs), 3)
+        self.assertFalse(defs[0].endswith(('.overrides.json', '.external.json')))
+        self.assertTrue(defs[1].endswith('.overrides.json'))
+        self.assertTrue(defs[-1].endswith('.external.json'))
+
+
 class LoadPackagesLocalNonString(unittest.TestCase):
     """A non-string entry must be reported instead of signaling.
 

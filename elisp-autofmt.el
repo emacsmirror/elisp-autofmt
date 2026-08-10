@@ -1463,7 +1463,11 @@ nil when the built-in definitions are unavailable."
         ;; see `elisp-autofmt--cache-api-ensure'. A package the session never
         ;; loaded was dropped above and does not reach this.
         (unless (memq nil cache-files)
-          cache-files)))))
+          ;; `push' built the list backwards and the forward order carries
+          ;; meaning: the formatter reads these with the last file winning,
+          ;; so the built-ins must come first for the user's definitions
+          ;; (the more local, the later) to override them.
+          (nreverse cache-files))))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -1741,15 +1745,24 @@ written, callers use this to know the text is not the unformatted input."
                   (concat
                    "--fmt-defs="
                    (mapconcat #'identity
-                              (append
-                               ;; May be nil (skipped).
-                               cache-defs
-                               ;; Optionally
-                               (cond
-                                (elisp-autofmt-use-default-override-defs
-                                 (list (concat elisp-autofmt--base ".overrides.json")))
-                                (t
-                                 (list))))
+                              (let ((override-defs
+                                     (cond
+                                      (elisp-autofmt-use-default-override-defs
+                                       (list (concat elisp-autofmt--base ".overrides.json")))
+                                      (t
+                                       (list)))))
+                                ;; Later files override earlier ones, so the
+                                ;; bundled overrides sit directly after the
+                                ;; built-in definitions they adjust - the
+                                ;; first entry, see
+                                ;; `elisp-autofmt--cache-api-cache-update'.
+                                ;; After everything they would win over the
+                                ;; user's own definitions instead.
+                                (cond
+                                 (cache-defs
+                                  (append (list (car cache-defs)) override-defs (cdr cache-defs)))
+                                 (t
+                                  override-defs)))
                               path-separator))))
                 (t
                  (list)))))
