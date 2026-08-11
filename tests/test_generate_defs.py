@@ -10,7 +10,6 @@ import os
 
 from typing import (
     Any,
-    Dict,
 )
 
 EMACS_BIN = "emacs"
@@ -64,7 +63,7 @@ def generate_defs_package(output: str, package: str) -> None:
     subprocess.check_call(cmd, env=env)
 
 
-def generate_defs_package_as_json(package: str) -> Dict[Any, Any]:
+def generate_defs_package_as_json(package: str) -> dict[Any, Any]:
     import json
     with tempfile.TemporaryDirectory() as d:
         if TEMP_LOCAL:
@@ -77,7 +76,7 @@ def generate_defs_package_as_json(package: str) -> Dict[Any, Any]:
     return result
 
 
-def generate_defs_builtin_as_json() -> Dict[Any, Any]:
+def generate_defs_builtin_as_json() -> dict[Any, Any]:
     import json
     with tempfile.TemporaryDirectory() as d:
         if TEMP_LOCAL:
