@@ -27,6 +27,8 @@ HintType = dict[
     Any,
 ]
 NdSexp_WrapState = tuple[bool, ...]
+# The indentation of an S-expression's nodes, see `NdSexp.calc_nodes_level_next`.
+NdSexp_LevelNext = tuple[int, int, int, int, int]
 
 __all__ = (
     'main',
@@ -1383,16 +1385,20 @@ class NdSexp(Node):
         for data, node in zip(state, self.nodes, strict=True):
             node.force_newline = data
 
-    def calc_nodes_level_next(self, cfg: FmtConfig, level: int) -> Sequence[int]:
+    def calc_nodes_level_next(self, cfg: FmtConfig, level: int) -> NdSexp_LevelNext:
         '''
-        Return a ``self.nodes`` aligned list of next levels.
-        The list may be shorter, in this case the last element should be used
-        for node indices that exceed this lists range.
+        Return the indentation of ``self.nodes`` as:
+        ``(level_next_first, level_next_pre, level_next_post, node_code_index_pre_newline, node_code_index_to_indent)``
+
+        A node with up to ``node_code_index_pre_newline`` code nodes before it is indented by ``level_next_first``,
+        then up to ``node_code_index_to_indent`` by ``level_next_pre`` and by ``level_next_post`` after that,
+        see ``iter_nodes_only_sexp_with_level_next``.
         '''
         if not cfg.style.use_native or cfg.fill_column == 0:
             if level == -1:
-                return [0]
-            return [level + 2]
+                return (0, 0, 0, 0, 0)
+            level_next = level + 2
+            return (level_next, level_next, level_next, 0, 0)
         if self.wrap_locked:
             # Support formatting such as:
             #    '(choice (const :tag "Foo" test)
@@ -1402,9 +1408,11 @@ class NdSexp(Node):
             if (len(self.nodes_only_code) > 1) and isinstance(self.nodes_only_code[0], NdSymbol):
                 if self.nodes_only_code[0].force_newline is False:
                     if self.nodes_only_code[1].force_newline is False:
-                        return [level + len(self.prefix) + len(self.nodes_only_code[0].data) + 2]
+                        level_next = level + len(self.prefix) + len(self.nodes_only_code[0].data) + 2
+                        return (level_next, level_next, level_next, 0, 0)
 
-            return [level + 1 + len(self.prefix)]
+            level_next = level + 1 + len(self.prefix)
+            return (level_next, level_next, level_next, 0, 0)
 
         # The complex 'native' case.
         node_code_index_pre_newline = 0
@@ -1532,8 +1540,6 @@ class NdSexp(Node):
                                 level_next_pre = level_next_base + 2
                                 level_next_post = level_next_base + 2
 
-        node_code_index = 0
-        node_code_index_next = 0
         if indent is not None:
             assert isinstance(indent, int)
             node_code_index_to_indent = indent
@@ -1541,24 +1547,38 @@ class NdSexp(Node):
             # Never use 'level_next_post', when no indent, everything is 'pre'.
             node_code_index_to_indent = len(self.nodes_only_code) + 1
 
-        level_next_data = []
+        return (
+            level_next_first,
+            level_next_pre,
+            level_next_post,
+            node_code_index_pre_newline,
+            node_code_index_to_indent,
+        )
+
+    def iter_nodes_only_sexp_with_level_next(self, cfg: FmtConfig, level: int) -> Generator[tuple[NdSexp, int]]:
+        '''
+        Iterate over the S-expressions in ``self.nodes`` with their indentation.
+        '''
+        (
+            level_next_first,
+            level_next_pre,
+            level_next_post,
+            node_code_index_pre_newline,
+            node_code_index_to_indent,
+        ) = self.calc_nodes_level_next(cfg, level)
+
+        # The number of code nodes before `node`, see `calc_nodes_level_next`.
+        node_code_index = 0
         for node in self.nodes:
-            node_code_index = node_code_index_next
-            if node_code_index <= node_code_index_pre_newline:
-                level_next_data.append(level_next_first)
-            elif node_code_index <= node_code_index_to_indent:
-                level_next_data.append(level_next_pre)
-            else:
-                level_next_data.append(level_next_post)
-                # All future elements will use this value.
-                break
-
+            if isinstance(node, NdSexp):
+                if node_code_index <= node_code_index_pre_newline:
+                    yield node, level_next_first
+                elif node_code_index <= node_code_index_to_indent:
+                    yield node, level_next_pre
+                else:
+                    yield node, level_next_post
             if isinstance(node, NODE_CODE_TYPES):
-                node_code_index_next = node_code_index + 1
-            else:
-                node_code_index_next = node_code_index
-
-        return level_next_data
+                node_code_index += 1
 
     def flush_newlines_from_nodes(self) -> bool:
         '''
@@ -1974,11 +1994,25 @@ class NdSexp(Node):
 
         node_prev_is_multiline = False
 
-        level_next_data = self.calc_nodes_level_next(ctx.cfg, level)
+        (
+            level_next_first,
+            level_next_pre,
+            level_next_post,
+            node_code_index_pre_newline,
+            node_code_index_to_indent,
+        ) = self.calc_nodes_level_next(ctx.cfg, level)
 
-        level_next_data_last = len(level_next_data) - 1
-        for i, node in enumerate(self.nodes):
-            level_next = level_next_data[min(i, level_next_data_last)]
+        # The number of code nodes before `node`, see `calc_nodes_level_next`.
+        node_code_index = 0
+        for node in self.nodes:
+            if node_code_index <= node_code_index_pre_newline:
+                level_next = level_next_first
+            elif node_code_index <= node_code_index_to_indent:
+                level_next = level_next_pre
+            else:
+                level_next = level_next_post
+            if isinstance(node, NODE_CODE_TYPES):
+                node_code_index += 1
 
             if test:
                 # Use only for testing.
@@ -2244,20 +2278,16 @@ def fmt_solver_fill_column_wrap_recursive(
 
     node_trailing_parens = node_parent.node_last_for_trailing_parens_test()
 
-    level_next_data = node_parent.calc_nodes_level_next(cfg, level)
-    level_next_data_last = len(level_next_data) - 1
-    for i, node in enumerate(node_parent.nodes):
-        if isinstance(node, NdSexp):
-            level_next = level_next_data[min(i, level_next_data_last)]
-            fmt_solver_fill_column_wrap_recursive(
-                cfg,
-                node,
-                level_next,
-                trailing_parens + 1 if node is node_trailing_parens else 0,
-            )
-            if not cfg.style.use_native:
-                if node.force_newline:
-                    node_parent.force_newline = True
+    for node, level_next in node_parent.iter_nodes_only_sexp_with_level_next(cfg, level):
+        fmt_solver_fill_column_wrap_recursive(
+            cfg,
+            node,
+            level_next,
+            trailing_parens + 1 if node is node_trailing_parens else 0,
+        )
+        if not cfg.style.use_native:
+            if node.force_newline:
+                node_parent.force_newline = True
 
     if cfg.fill_column != 0:
         state_init = node_parent.newline_state_get()
@@ -2609,18 +2639,14 @@ def fmt_solver_fill_column_unwrap_recursive(
 
     node_trailing_parens = node_parent.node_last_for_trailing_parens_test()
 
-    level_next_data = node_parent.calc_nodes_level_next(cfg, level)
-    level_next_data_last = len(level_next_data) - 1
-    for i, node in enumerate(node_parent.nodes):
-        if isinstance(node, NdSexp):
-            level_next = level_next_data[min(i, level_next_data_last)]
-            fmt_solver_fill_column_unwrap_recursive(
-                cfg,
-                node,
-                level_next,
-                trailing_parens + 1 if node is node_trailing_parens else 0,
-                visited,
-            )
+    for node, level_next in node_parent.iter_nodes_only_sexp_with_level_next(cfg, level):
+        fmt_solver_fill_column_unwrap_recursive(
+            cfg,
+            node,
+            level_next,
+            trailing_parens + 1 if node is node_trailing_parens else 0,
+            visited,
+        )
 
     # If this isn't a newline, let a parent node handle it
     # otherwise leading nodes won't be included.
