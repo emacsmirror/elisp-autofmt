@@ -9591,7 +9591,8 @@ variables `truncate-lines' and `truncate-partial-width-windows'."
         (dolist
           (var
             '
-            (line-move-visual truncate-lines
+            (line-move-visual
+              truncate-lines
               truncate-partial-width-windows
               word-wrap
               fringe-indicator-alist))

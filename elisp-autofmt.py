@@ -292,8 +292,8 @@ def parse_local_defs(defs: FmtDefs, node_parent: NdSexp) -> None:
 
     So extract definitions from ourselves (function properties and function argument counts).
     '''
-    # Extract the number of functions from local definitions.
-    # Currently only used so we can break the number of arguments at '&rest'
+    # Extract the number of arguments of functions from local definitions (as `func-arity` does).
+    # Used so we can break the number of arguments at '&rest' for e.g.
     # since it's nearly always where we have the body of macros which is logically
     # where we want to break.
     if node_parent.nodes_only_code and node_parent.brackets == '()':
@@ -345,6 +345,11 @@ def parse_local_defs(defs: FmtDefs, node_parent: NdSexp) -> None:
                                         break
                                     arg_index_max = j
                             break
+                    else:
+                        # Only required arguments, take them all.
+                        # Not for `defadvice`, where these are properties of the advice.
+                        if node.data != 'defadvice':
+                            arg_index_min = arg_index_max = len(node_args.nodes_only_code)
 
                     if node.data in {'defun', 'defmacro'}:
                         if len(node_parent.nodes_only_code) >= 4:
@@ -674,7 +679,7 @@ def apply_args_hints(
             _apply_hint_props(cfg, nodes[i + 1], props)
 
 
-def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp) -> None:
+def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp, is_quoted: bool = False) -> None:
     '''
     Define line breaks using rules set by:
 
@@ -687,12 +692,24 @@ def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp) -> None:
     use_native = cfg.style.use_native
     wrap_locked = False
 
+    # A quoted list (and the lists within it) is data, not a call.
+    # Not for `#'` which quotes a function.
+    if node_parent.prefix.endswith('\'') and not node_parent.prefix.endswith('#\''):
+        is_quoted = True
+    elif ',' in node_parent.prefix:
+        # Un-quoted within a back-quote, this is evaluated.
+        is_quoted = False
+
     # Optional.
     if node_parent.nodes_only_code and node_parent.brackets == '()':
         if not cfg.use_quoted and '\'' in node_parent.prefix:
             wrap_locked = True
         elif isinstance(node := node_parent.nodes_only_code[0], NdSymbol):
             data_strip = node.data.rstrip('-*')
+            if is_quoted:
+                # Ignore the definition of the first symbol,
+                # even when this looks like code (`lambda`, `let` .. etc).
+                node_parent.hints['is_data'] = True
             # First lookup built-in definitions, if they exist.
             if node_parent.hints.get('is_data'):
                 pass
@@ -794,12 +811,16 @@ def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp) -> None:
             node_parent.wrap_locked = True
             apply_rules_recursive_locked(node_parent)
     else:
+        node_prev: Node | None = None
         for node in node_parent.nodes_only_code:
             if isinstance(node, NdSexp):
-                apply_rules_recursive(cfg, node)
+                # Unlike `,`, a splice `,@` isn't in the prefix, it's the symbol before the list.
+                is_spliced = isinstance(node_prev, NdSymbol) and node_prev.data.endswith(',@')
+                apply_rules_recursive(cfg, node, is_quoted and not is_spliced)
             if not use_native:
                 if node.force_newline:
                     node_parent.force_newline = True
+            node_prev = node
 
     if not use_native:
         node_parent.flush_newlines_from_nodes()

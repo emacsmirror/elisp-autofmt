@@ -524,6 +524,129 @@ class CompareStdinStdout(unittest.TestCase):
             )
 
 
+class QuotedLists(unittest.TestCase):
+    """A quoted list is data, so its first symbol must not be given the layout of
+    a function call, even when the list looks like code."""
+
+    # Long enough to be wrapped, the format string is kept on the first line of a call.
+    _CALL = '(message "%S %S" argument-a argument-b)'
+    _CALL_AS_CODE = '(message "%S %S"\n'
+    _CALL_AS_DATA = '(message\n'
+
+    def _format(self, code: str, style: str, *, use_defs: bool = True) -> str:
+        import json
+        # The type & hints are significant, the overrides declare `let` & `setq` as functions.
+        functions = {
+            'let': ['func', 1, 'many', {'indent': 1, 'break': 'always'}],
+            'message': ['func', 1, 'many', {}],
+            'progn': ['special', 0, 'unevalled', {'indent': 0}],
+            'setq': ['func', 2, 'many', {'break': 'multi', 'break_point': 'overflow', 'group': [1, 2]}],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            defs_name = 'defs.json'
+            with open(os.path.join(temp_dir, defs_name), 'w', encoding='utf-8') as fh:
+                json.dump({'functions': functions if use_defs else {}}, fh)
+            stdout, stderr, returncode = CompareStdinStdout._run(
+                code,
+                '--fmt-defs-dir', temp_dir,
+                '--fmt-defs', defs_name,
+                '--fmt-style', style,
+                '--fmt-fill-column=30',
+            )
+        self.assertEqual(stderr, '')
+        self.assertEqual(returncode, 0)
+        return stdout
+
+    def _assert_call_layout(self, code: str, layout: str) -> None:
+        for style in ('fixed', 'native'):
+            with self.subTest(code=code, style=style):
+                self.assertIn(layout, self._format(code, style))
+
+    def test_symbols(self) -> None:
+        """The symbols of a quoted list must all be wrapped at the same level,
+        even when the first is the name of a function with required arguments."""
+        code = "(foo '(message argument-a argument-b argument-c))\n"
+        self.assertEqual(
+            self._format(code, 'fixed'),
+            '(foo\n'
+            "  '\n"
+            '  (message\n'
+            '    argument-a\n'
+            '    argument-b\n'
+            '    argument-c))\n',
+        )
+        self.assertEqual(
+            self._format(code, 'native'),
+            '(foo\n'
+            " '(message\n"
+            '   argument-a\n'
+            '   argument-b\n'
+            '   argument-c))\n',
+        )
+
+    def test_symbols_from_special_form(self) -> None:
+        """A special form is otherwise always wrapped, this must not be the case for
+        a quoted list of symbols that happens to start with one."""
+        code = "(memq a '(progn b c))\n"
+        for style in ('fixed', 'native'):
+            with self.subTest(style=style):
+                self.assertEqual(self._format(code, style), code)
+
+    def test_symbols_from_local_macro(self) -> None:
+        """As with functions, the required arguments of a macro must not be kept on
+        the first line of a quoted list of symbols."""
+        code = (
+            '(defmacro my-macro (a) a)\n'
+            "(foo '(my-macro argument-a argument-b))\n"
+        )
+        self.assertEqual(
+            self._format(code, 'fixed'),
+            '(defmacro my-macro (a) a)\n'
+            '(foo\n'
+            "  '\n"
+            '  (my-macro\n'
+            '    argument-a\n'
+            '    argument-b))\n',
+        )
+
+    def test_nested_list(self) -> None:
+        """Lists within a quoted list are data too."""
+        self._assert_call_layout("(foo '(a " + self._CALL + '))\n', self._CALL_AS_DATA)
+
+    def test_function_quote(self) -> None:
+        """``#'`` quotes a function, it doesn't make a list data."""
+        self._assert_call_layout("(foo #'" + self._CALL + ')\n', self._CALL_AS_CODE)
+
+    def test_code(self) -> None:
+        """Quoted text that looks like code is still data, the definitions of the
+        functions, macros & special forms in it must not impact its layout."""
+        for code in (
+                '(let ((a 1) (b 2)) (bar a b))',
+                '(setq argument-a 1 argument-b 2)',
+                '(progn ' + self._CALL + ')',
+        ):
+            code_quoted = "(foo '" + code + ')\n'
+            code_unquoted = '(foo ' + code + ')\n'
+            for style in ('fixed', 'native'):
+                with self.subTest(code=code, style=style):
+                    self.assertEqual(
+                        self._format(code_quoted, style),
+                        self._format(code_quoted, style, use_defs=False),
+                    )
+                    # Ensure the definitions are significant when this isn't quoted,
+                    # otherwise the comparison above would always succeed.
+                    self.assertNotEqual(
+                        self._format(code_unquoted, style),
+                        self._format(code_unquoted, style, use_defs=False),
+                    )
+
+    def test_call_within_unquote(self) -> None:
+        """Un-quoting within a quoted list (from inside a back-quote) is evaluated,
+        so it must be formatted as code."""
+        for prefix in (',', ',@'):
+            self._assert_call_layout("(foo `(b '(a " + prefix + self._CALL + ')))\n', self._CALL_AS_CODE)
+
+
 class CompareFileInPlace(unittest.TestCase):
     """Regression tests that format a real file in place. Unlike ``--stdin`` (which
     uses universal-newline translation), the file path is read with an untranslated
@@ -788,9 +911,7 @@ class GenDefsNullHints(unittest.TestCase):
         Switching the writer to ``{}`` is fine, but must be a deliberate edit here
         rather than a silent divergence from the Emacs side cache."""
         functions = gen_defs(self._SOURCE_DEFS)
-        # The 0/0 is not the real arity, `parse_local_defs` only tracks the
-        # `&rest` / `&optional` break point (see its docstring).
-        self.assertEqual(functions['fixture-plain'], ['func', 0, 0, None])
+        self.assertEqual(functions['fixture-plain'], ['func', 2, 2, None])
         self.assertEqual(functions['fixture-indent'], ['macro', 1, 'many', {'indent': 1}])
 
     def test_null_hints_accepted(self) -> None:
@@ -905,6 +1026,16 @@ class ParseLocalDefs(unittest.TestCase):
             '(defmacro my-macro (a &rest body) nil)\n')
         self.assertEqual(nargs_min, 1)
         self.assertEqual(nargs_max, 'many')
+
+    def test_required_only(self) -> None:
+        """Arguments without ``&optional`` or ``&rest`` are all required, so their
+        number must be both the minimum & maximum. Arguments were only counted up
+        to one of these, so none were counted."""
+        symbol_type, nargs_min, nargs_max, _hints = self._arity(
+            '(defmacro my-macro (a b) nil)\n')
+        self.assertEqual(symbol_type, 'macro')
+        self.assertEqual(nargs_min, 2)
+        self.assertEqual(nargs_max, 2)
 
 
 class CompareDeclareWithJSON(unittest.TestCase):
