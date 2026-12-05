@@ -2635,9 +2635,6 @@ def fmt_solver_fill_column_unwrap_recursive(
                 trailing_parens + 1 if node is node_trailing_parens else 0,
                 visited,
             )
-            if not cfg.style.use_native:
-                if node.force_newline:
-                    node_parent.force_newline = True
 
     # If this isn't a newline, let a parent node handle it
     # otherwise leading nodes won't be included.
