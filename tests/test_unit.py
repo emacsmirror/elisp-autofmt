@@ -903,6 +903,19 @@ class SymbolPrefix(unittest.TestCase):
                 '(a\n ' + prefix + '(b\n' + (' ' * (len(prefix) + 2)) + 'c d))\n',
             )
 
+    def test_unformatted_quoted_nested(self) -> None:
+        """A line break in a list within a quoted list is kept with ``--fmt-quoted=0``,
+        this must not fail for the fixed style."""
+        for prefix, code_expect in (
+                ("'", "(a\n  '\n  ((b\n     c)))\n"),
+                ("'#s", "(a\n  '#s((b\n        c)))\n"),
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(
+                    self._format('(a ' + prefix + '((b\nc)))\n', 'fixed', '--fmt-quoted=0'),
+                    code_expect,
+                )
+
     def test_read_by_emacs(self) -> None:
         """Emacs must read the same data from the code before & after formatting it."""
         code = '\n'.join((*self._LISTS, *self._STRINGS, *self._SEPARATE)) + '\n'

@@ -1633,6 +1633,11 @@ class NdSexp(Node):
         Flush new-lines from children to parents.
         '''
         # `assert not cfg.use_native` # If we have `cfg`.
+
+        # Keep locked nodes as-is, as `fmt_solver_newline_constraints_apply_recursive` does.
+        if self.wrap_locked:
+            return False
+
         changed = False
         for node in self.nodes_only_code:
             if node.force_newline:
