@@ -3648,7 +3648,9 @@ def main_generate_defs() -> bool:
 
         defs = FmtDefs(fn_arity={})
 
-        with open(file_input, 'r', encoding='utf-8') as fh:
+        # Read as `format_file` does, carriage-returns must not be translated.
+        newline = '\r\n' if (os.name == 'nt') else '\n'
+        with open(file_input, 'r', encoding='utf-8', newline=newline) as fh:
             _, root = parse_file(fh)
 
             parse_local_defs(defs, root)
