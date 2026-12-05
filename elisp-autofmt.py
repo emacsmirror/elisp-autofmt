@@ -2841,7 +2841,7 @@ class NdWs(Node):
         )
 
     def calc_force_newline(self, style: FmtStyle) -> None:
-        # False because this forces it's own newline
+        # This forces its own newline.
         self.force_newline = True
 
     def fmt(
@@ -3792,7 +3792,7 @@ def main() -> None:
         else:
             defs = defs_orig  # Last iteration, no need to copy.
 
-        # Use the `stderr` to avoid conflicting with `stdout` when it's set.
+        # Not with `--stdout`, where the file name would be mixed with the formatted text.
         if (not args.use_quiet) and (not args.use_stdout):
             sys.stdout.write('{:s}\n'.format(filepath))
 
