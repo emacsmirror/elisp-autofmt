@@ -3548,7 +3548,7 @@ def argparse_create() -> argparse.ArgumentParser:
         default=2,
         type=int,
         required=False,
-        help='Maximum column width.',
+        help='Maximum number of consecutive blank lines.',
     )
     parser.add_argument(
         '--fmt-line-range',
@@ -3559,9 +3559,9 @@ def argparse_create() -> argparse.ArgumentParser:
         help=(
             'The line range (starting at 1 & inclusive) to format. '
             'Lines outside this range will output syntactically correct but the formatting is undefined. '
-            'Note that this is intended for callers that are only only formatting a sub-region, '
-            'in this case additional processing for anything outside this sub-region can be avoided.'
-            'A value of 0-0 is ignored.'
+            'Note that this is intended for callers that are only formatting a sub-region, '
+            'in this case additional processing for anything outside this sub-region can be avoided. '
+            'A value of 0:0 is ignored.'
         ),
     )
     parser.add_argument(
