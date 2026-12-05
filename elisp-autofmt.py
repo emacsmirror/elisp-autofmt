@@ -142,10 +142,7 @@ def apply_relaxed_wrap(node_parent: NdSexp, style: FmtStyle) -> None:
 
     force_newline = False
 
-    if node_parent.hints is not None:
-        hint_group = node_parent.hints.get('group')
-    else:
-        hint_group = None
+    hint_group = node_parent.hints.get('group')
 
     if hint_group is not None:
         assert isinstance(hint_group, list) and len(hint_group) == 2
@@ -749,7 +746,7 @@ def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp, is_quoted: bool =
                 # argument split from the rest doesn't signify an important difference.
                 if symbol_type == 'func':
                     if hint_indent is None:
-                        if hints is not None and hints.get('break_point') != 'overflow':
+                        if hints.get('break_point') != 'overflow':
                             if node_parent.index_wrap_hint >= len(node_parent.nodes_only_code):
                                 node_parent.index_wrap_hint = 1
 
@@ -762,8 +759,6 @@ def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp, is_quoted: bool =
                 elif symbol_type == 'special':
                     # Used for special forms `unwind-protect`, `progn` .. etc.
                     node_parent.wrap_all_or_nothing_hint = True
-                    if hints is None:
-                        hints = {}
                     if 'break' not in hints:
                         hints['break'] = 'always'
 
@@ -2084,17 +2079,14 @@ def fmt_solver_fill_column_wrap_relaxed(
     # First be relaxed, then again if it fails.
     if node_parent.fmt_check_exceeds_column_max(cfg, level, trailing_parens):
 
-        if cfg.fill_column != 0:
-            if not node_parent.wrap_all_or_nothing_hint:
-                state_init = node_parent.newline_state_get()
+        state_init = None if node_parent.wrap_all_or_nothing_hint else node_parent.newline_state_get()
 
         apply_relaxed_wrap(node_parent, cfg.style)
 
-        if cfg.fill_column != 0:
-            if not node_parent.wrap_all_or_nothing_hint:
-                state_test = node_parent.newline_state_get()
-                if state_init != state_test:
-                    node_parent.prior_states.append(state_init)
+        if state_init is not None:
+            state_test = node_parent.newline_state_get()
+            if state_init != state_test:
+                node_parent.prior_states.append(state_init)
 
         if not cfg.style.use_native:
             node_parent.force_newline = True
@@ -2551,8 +2543,6 @@ def fmt_solver_fill_column_unwrap_test_state_permutations(
         if (
                 # It only makes sense to run this logic if there are multiple arguments to deal with.
                 (len(state_curr) > 2) and
-                # All arguments were wrapped onto separate lines.
-                (False not in state_curr[1:]) and
                 # We never want to move comments or white-space around,
                 # any other line may include comments or blank lines.
                 isinstance(node.nodes[0], NODE_CODE_TYPES) and
@@ -2753,9 +2743,8 @@ def fmt_solver_newline_constraints_apply(
                     #         isinstance(node_prev_prev, NdSymbol) and
                     #         node_prev_prev.data.startswith(':')
                     # ):
-                    if not node.force_newline:
-                        node.force_newline = True
-                        changed = True
+                    node.force_newline = True
+                    changed = True
 
             # node_prev = node
 
