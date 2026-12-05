@@ -2821,10 +2821,12 @@ def fmt_solver_for_root_node_multiprocessing(cfg: FmtConfig, node_group: Sequenc
     A version of ``fmt_solver_for_root_node`` which supports multi-processing.
     '''
     result_group = []
-    ctx = FmtWriteCtx(cfg)
     for node in node_group:
         fmt_solver_for_root_node(cfg, node)
         data: list[str] = []
+        # Each top-level node starts on its own line, a context shared between nodes
+        # would carry over the column from the previous node.
+        ctx = FmtWriteCtx(cfg)
         node.fmt(ctx, data.append, 0)
         result_group.append(''.join(data))
         del data

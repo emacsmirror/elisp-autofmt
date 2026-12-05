@@ -504,6 +504,25 @@ class CompareStdinStdout(unittest.TestCase):
         self.assertEqual(returncode, 0)
         self.assertEqual(stdout, '(3 . 5)\n)\n')
 
+    def test_line_range_parallel_jobs(self) -> None:
+        """With ``--fmt-line-range``, a locked node outside the range must indent
+        from column zero, with and without multi-processing. Multi-processing wrote
+        each group of top-level nodes with one write context, so the locked
+        ``(setq ...)`` inherited the column left after ``(a)``, indenting ``2)``
+        by 9 spaces instead of 6."""
+        for parallel_jobs in ('1', '-1'):
+            stdout, stderr, returncode = self._run(
+                '(a)\n(setq y\n 2)\n',
+                '--fmt-line-range=1:1',
+                '--parallel-jobs=' + parallel_jobs,
+            )
+            self.assertEqual(stderr, '')
+            self.assertEqual(returncode, 0)
+            self.assertEqual(
+                stdout, '(a)\n(setq y\n      2)\n',
+                'unexpected output with --parallel-jobs={:s}'.format(parallel_jobs),
+            )
+
 
 class CompareFileInPlace(unittest.TestCase):
     """Regression tests that format a real file in place. Unlike ``--stdin`` (which
