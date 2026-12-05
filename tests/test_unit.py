@@ -523,6 +523,29 @@ class CompareStdinStdout(unittest.TestCase):
                 'unexpected output with --parallel-jobs={:s}'.format(parallel_jobs),
             )
 
+    def test_relaxed_wrap_last_keyword(self) -> None:
+        """Wrapping each argument (as for a macro with an indent) must wrap a keyword
+        that's the only argument, as any other argument. The first argument was
+        tested as following the last node, so when that was a keyword, the first
+        argument was kept on the line as its value."""
+        stdout, stderr, returncode = self._run(
+            '(defmacro foo (&rest a)\n'
+            '  (declare (indent 0))\n'
+            '  nil)\n'
+            '(foo :k)\n'
+            '(foo b)\n'
+        )
+        self.assertEqual(stderr, '')
+        self.assertEqual(returncode, 0)
+        self.assertEqual(
+            stdout,
+            '(defmacro foo (&rest a) (declare (indent 0)) nil)\n'
+            '(foo\n'
+            '  :k)\n'
+            '(foo\n'
+            '  b)\n',
+        )
+
 
 class QuotedLists(unittest.TestCase):
     """A quoted list is data, so its first symbol must not be given the layout of

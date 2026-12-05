@@ -132,7 +132,6 @@ def apply_relaxed_wrap(node_parent: NdSexp, style: FmtStyle) -> None:
     then only further wrap arguments if they exceed the fill-column (which must be done as a separate step).
     '''
 
-    node_prev = None
     force_newline = False
 
     if node_parent.hints is not None:
@@ -160,6 +159,9 @@ def apply_relaxed_wrap(node_parent: NdSexp, style: FmtStyle) -> None:
             nodes_with_trailing_comment_or_newline.add(id(node_prev))
         node_prev = node
     # Finish building 'nodes_with_trailing_comment_or_newline'.
+
+    # The first node tested follows none (not the last node of the map).
+    node_prev = None
 
     if hint_group is not None:
         # For data lists, the first group stays on the opening line.
