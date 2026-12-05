@@ -135,7 +135,7 @@ def apply_relaxed_wrap(node_parent: NdSexp, style: FmtStyle) -> None:
     - Grouping :key value pairs.
     - Grouping as a hint (needed for ``setq`` argument pairing).
 
-    This is done since every argument having it's own line is often not what users want,
+    This is done since every argument having its own line is often not what users want,
     especially for keyword-value pairs. So it's best to first perform a relaxed wrap,
     then only further wrap arguments if they exceed the fill-column (which must be done as a separate step).
     '''
@@ -238,7 +238,7 @@ def apply_relaxed_wrap(node_parent: NdSexp, style: FmtStyle) -> None:
 
 def apply_relaxed_wrap_when_multiple_args(node_parent: NdSexp, style: FmtStyle) -> None:
     '''
-    Relaxed wrap when the S-expression as 2 or more arguments passed in.
+    Relaxed wrap when the S-expression has 2 or more arguments passed in.
     '''
     if len(node_parent.nodes_only_code) - node_parent.index_wrap_hint > 1:
         apply_relaxed_wrap(node_parent, style)
@@ -1206,10 +1206,10 @@ class NdSexp(Node):
         'wrap_locked',
         # Documentation for hints:
         # - `is_data`: boolean
-        #   When true, treat the the S-expression is data,
+        #   When true, treat the S-expression as data,
         #   don't attempt to evaluate its first symbol as a function call.
         #   This is needed for `let` & `cond` style statements where elements
-        #   where an S-expression doesn't define a function call.
+        #   are S-expressions that don't define a function call.
         'hints',
         'prior_states',
         'fmt_cache',
@@ -1276,7 +1276,7 @@ class NdSexp(Node):
 
     def count_recursive(self) -> int:
         '''
-        Return the number of elements within this node (recursively), excluding it's self.
+        Return the number of elements within this node (recursively), excluding itself.
         '''
         count = len(self.nodes)
         for node in self.nodes_only_code:
@@ -1286,7 +1286,7 @@ class NdSexp(Node):
 
     def node_last_for_trailing_parens_test(self) -> Node | None:
         '''
-        Return the node which would have trialing parenthesis written after it or None if it's not a code node
+        Return the node which would have trailing parenthesis written after it or None if it's not a code node
         since a trailing comment for e.g. will never have parenthesis written directly after it.
         '''
         if self.nodes and self.nodes_only_code:
@@ -1378,7 +1378,7 @@ class NdSexp(Node):
 
     def newline_state_set(self, state: NdSexp_WrapState) -> None:
         '''
-        set the wrapped state of this S-expressions nodes.
+        Set the wrapped state of this S-expression's nodes.
         '''
         for data, node in zip(state, self.nodes, strict=True):
             node.force_newline = data
@@ -1576,7 +1576,7 @@ class NdSexp(Node):
 
     def flush_newlines_from_nodes_for_native(self) -> bool:
         '''
-        Ensure some kinds of expressions are wrapped onto new files.
+        Ensure some kinds of expressions are wrapped onto new lines.
         '''
         # A multi-line S-expression must always wrap onto the next line. e.g:
         #
@@ -1876,7 +1876,7 @@ class NdSexp(Node):
             calc_score: bool,
     ) -> int:
         '''
-        Us ``calc_score`` to select between calculating the score or a binary check.
+        Use ``calc_score`` to select between calculating the score or a binary check.
         Where 1 exceeds the width and 0 doesn't.
         '''
         if calc_score:
@@ -2118,7 +2118,7 @@ def fmt_solver_fill_column_wrap_each_argument(
     )
 
     if score_init:
-        # Don't attempt the wrap the first item,
+        # Don't attempt to wrap the first item,
         # as this will simply push it onto the line below.
         #
         # This:
@@ -2165,7 +2165,7 @@ def fmt_solver_fill_column_wrap_each_argument(
 
                         # When the break was added before `node_parent.index_wrap_hint`,
                         # wrap everything so there are no breaks added in random locations
-                        # that might seems significant.
+                        # that might seem significant.
                         if i < node_parent.index_wrap_hint:
                             for j in range(1, i):
                                 node_iter = node_parent.nodes_only_code[j]
@@ -2360,9 +2360,9 @@ def fmt_solver_fill_column_unwrap_test_state(
         state_test: NdSexp_WrapState,
 ) -> int | None:
     '''
-    Set the line wrapping state to  ``state_test``, if it doesn't exceed the fill column,
+    Set the line wrapping state to ``state_test``, if it doesn't exceed the fill column,
     use it and return the new score,
-    otherwise restore ``state_curr`` and return none.
+    otherwise restore ``state_curr`` and return None.
 
     NOTE: ``node_parent`` may not be the direct parent of this node,
     there may be many levels of nesting between them.
@@ -2448,7 +2448,7 @@ def fmt_solver_fill_column_unwrap_test_state_permutations(
     state_init = node.prior_states[0]
 
     # Generate additional unwrapped states on the fly.
-    # This is done so arguments that each onto their own line can have single line wrapped versions,
+    # This is done so arguments that are each on their own line can have single line wrapped versions,
     # e.g:
     #
     #    (function-call
@@ -2467,7 +2467,7 @@ def fmt_solver_fill_column_unwrap_test_state_permutations(
     #                   d e)
     #
     # Finally (if all else fails), attempt moving all arguments onto the previous line.
-    # This is typically only done when each argument it's self is very long, otherwise
+    # This is typically only done when each argument itself is very long, otherwise
     # they will normally fit onto a single line.
     #
     #    (function-call a
@@ -2587,7 +2587,7 @@ def fmt_solver_fill_column_unwrap_recursive(
     In some cases this is useful because:
 
     - A nested S-expression is wrapped to fit.
-    - On of the S-expressions containing it is later wrapped onto multiple lines (de-indenting in some cases).
+    - One of the S-expressions containing it is later wrapped onto multiple lines (de-indenting in some cases).
     - There is no longer a need for the original nested S-expression to be wrapped.
 
     In this case it makes sense to set the wrapping to previously known valid states.
@@ -2664,7 +2664,7 @@ def fmt_solver_newline_constraints_apply(
         check_parent_multiline: bool,
 ) -> bool:
     '''
-    Add newlines based on constraints (untreated to the fill-column).
+    Add newlines based on constraints (unrelated to the fill-column).
     Return true when a change was made.
     '''
     use_native = cfg.style.use_native
@@ -3367,14 +3367,14 @@ def format_file(
     # If so, this will disable the settings such as lexical binding.
     # The intention of re-formatting is not to make any functional changes,
     # so it's important to add the blank line back.
-    starts_with_bank_line = False
+    starts_with_blank_line = False
     if root.nodes:
         if isinstance(root.nodes[0], NdWs):
-            starts_with_bank_line = True
+            starts_with_blank_line = True
 
     root.finalize_style(cfg)
 
-    if starts_with_bank_line:
+    if starts_with_blank_line:
         # Add back the blank line.
         root.nodes.insert(0, NdWs(0))
 
@@ -3624,7 +3624,7 @@ def main_generate_defs() -> bool:
     A utility to generate definitions from a file without loading it.
     Needed when definitions are requested but the code may not be loaded into emacs.
 
-    As it's not expected that a formatting tool would executed arbitrary (untrusted)
+    As it's not expected that a formatting tool would execute arbitrary (untrusted)
     LISP code. It's necessary to extract definitions of untrusted code so that formatting
     can be correctly performed.
     '''
