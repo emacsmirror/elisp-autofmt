@@ -183,8 +183,6 @@ def apply_relaxed_wrap(node_parent: NdSexp, style: FmtStyle) -> None:
                 node.force_newline = True
             force_newline |= node.force_newline
 
-            node_prev = node
-
     else:
         for i, node in enumerate(nodes_iter):
             node_next = None if i == i_last else nodes_iter[i + 1]
@@ -525,7 +523,6 @@ def apply_rules_from_comments(node_parent: NdSexp) -> None:
             elif wrap_locked:
                 node.wrap_locked = True
                 apply_rules_recursive_locked(node)
-                do_next_line = False
 
         # Ensure the comment afterwards is immediately afterwards,
         # not just the next S-expression.
@@ -2398,10 +2395,8 @@ def fmt_solver_fill_column_unwrap_test_state(
         calc_score=(parent_score_curr != 0),
     )
     if parent_score_test <= parent_score_curr:
-        parent_score_curr = parent_score_test
-        state_curr = state_test
         # The most ambitious (early) states are first, no need to try others.
-        return parent_score_curr
+        return parent_score_test
 
     # This state was unsuccessful, don't attempt to test it again.
     state_visit.add(state_test)
@@ -2536,9 +2531,6 @@ def fmt_solver_fill_column_unwrap_test_state_permutations(
                 parent_score_test = fmt_solver_fill_column_unwrap_test_state(*static_test_state_args, tuple(state_gen))
                 if parent_score_test is not None:
                     return parent_score_test
-
-                state_gen[1] = False
-            state_gen[index_wrap_hint] = False
 
         if (
                 # It only makes sense to run this logic if there are multiple arguments to deal with.
@@ -3706,7 +3698,6 @@ def main_generate_defs() -> bool:
                         json.dumps(nargs_max),
                         json.dumps(hints),
                     ))
-                fh.write('')
                 fh.write('}\n')  # 'functions'.
                 fh.write('}\n')
 
