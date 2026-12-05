@@ -1731,7 +1731,7 @@ class NdSexp(Node):
         i = len(self.nodes) - 1
 
         count = 0
-        while i > 1:
+        while i >= 0:
             node = self.nodes[i]
             if isinstance(node, NdWs):
                 if count == cfg.empty_lines:

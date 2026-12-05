@@ -546,6 +546,18 @@ class CompareStdinStdout(unittest.TestCase):
             '  b)\n',
         )
 
+    def test_empty_lines_after_first_element(self) -> None:
+        """``--fmt-empty-lines`` must limit the blank lines directly after the first
+        element of a list or a file, which were kept as they were."""
+        for code, code_expect in (
+                ('(foo\n\n\n\n bar)\n', '(foo\n\n bar)\n'),
+                ('(a)\n\n\n\n(b)\n', '(a)\n\n(b)\n'),
+        ):
+            stdout, stderr, returncode = self._run(code, '--fmt-empty-lines=1')
+            self.assertEqual(stderr, '')
+            self.assertEqual(returncode, 0)
+            self.assertEqual(stdout, code_expect)
+
 
 class QuotedLists(unittest.TestCase):
     """A quoted list is data, so its first symbol must not be given the layout of
