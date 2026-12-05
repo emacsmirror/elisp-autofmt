@@ -3097,15 +3097,20 @@ def parse_file(fh: TextIO) -> tuple[str, NdSexp]:
     first_line_unparsed = ''
     c_peek: str | None = fh.read(1)
     if c_peek == '#':
-        first_line_chars = [c_peek]
+        if (c_next := fh.read(1)) == '!':
+            first_line_chars = [c_peek, c_next]
+            while c := fh.read(1):
+                first_line_chars.append(c)
+                if c == '\n':
+                    line += 1
+                    break
+            first_line_unparsed = ''.join(first_line_chars)
+            del first_line_chars
+        else:
+            # Not a shebang (`#s(..)` for e.g.), parse both characters as any others.
+            fh = StringIO(c_peek + c_next + fh.read())
         c_peek = None
-        while c := fh.read(1):
-            first_line_chars.append(c)
-            if c == '\n':
-                line += 1
-                break
-        first_line_unparsed = ''.join(first_line_chars)
-        del first_line_chars
+        del c_next
 
     while c := c_peek or fh.read(1):
         c_peek = None

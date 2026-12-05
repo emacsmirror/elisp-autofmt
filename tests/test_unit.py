@@ -558,6 +558,21 @@ class CompareStdinStdout(unittest.TestCase):
             self.assertEqual(returncode, 0)
             self.assertEqual(stdout, code_expect)
 
+    def test_hash_first_line_not_shebang(self) -> None:
+        """Only ``#!`` starts a shebang. A first line starting with any other ``#``
+        was kept unparsed, so a hash table spanning lines failed on its closing
+        brackets."""
+        stdout, stderr, returncode = self._run('#s(hash-table data\n  (a 1))\n(a  b)\n')
+        self.assertEqual(stderr, '')
+        self.assertEqual(returncode, 0)
+        self.assertEqual(stdout, '#s(hash-table data (a 1))\n(a b)\n')
+
+        # A shebang is still kept as it is.
+        stdout, stderr, returncode = self._run('#!/usr/bin/env emacs\n(a  b)\n')
+        self.assertEqual(stderr, '')
+        self.assertEqual(returncode, 0)
+        self.assertEqual(stdout, '#!/usr/bin/env emacs\n(a b)\n')
+
 
 class QuotedLists(unittest.TestCase):
     """A quoted list is data, so its first symbol must not be given the layout of
