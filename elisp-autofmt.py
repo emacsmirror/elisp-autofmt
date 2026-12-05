@@ -1321,26 +1321,6 @@ class NdSexp(Node):
                 yield node
                 yield from node.iter_nodes_recursive_only_sexp()
 
-    def iter_nodes_recursive_with_self(self) -> Generator[Node]:
-        '''
-        Iterate over all nodes recursively, including this node (first).
-        '''
-        yield self
-        for node in self.nodes:
-            yield node
-            if isinstance(node, NdSexp):
-                yield from node.iter_nodes_recursive()
-
-    def iter_nodes_recursive_with_self_only_sexp(self) -> Generator[NdSexp]:
-        '''
-        Iterate over all S-expression nodes recursively, including this node (first).
-        '''
-        yield self
-        for node in self.nodes_only_code:
-            if isinstance(node, NdSexp):
-                yield node
-                yield from node.iter_nodes_recursive_only_sexp()
-
     def _iter_nodes_recursive_only_sexp_without_wrap_locked(self) -> Generator[NdSexp]:
         '''
         Iterate over all S-expression nodes recursively, skipping wrap-locked nodes.
