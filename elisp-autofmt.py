@@ -1227,12 +1227,11 @@ class NdSexp(Node):
             self,
             lines: tuple[int, int],
             brackets: str,
-            nodes: list[Node] | None = None,
     ):
         self.original_lines = lines
         self.prefix: str = ''
         self.brackets = brackets
-        self.nodes = nodes or []
+        self.nodes: list[Node] = []
         self.index_wrap_hint: int = 1
         self.wrap_all_or_nothing_hint: bool = False
         self.wrap_locked = False
