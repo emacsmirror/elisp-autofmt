@@ -1037,6 +1037,21 @@ class ParseLocalDefs(unittest.TestCase):
         self.assertEqual(nargs_min, 2)
         self.assertEqual(nargs_max, 2)
 
+    def test_defadvice_not_a_definition(self) -> None:
+        """A ``defadvice`` advises a function without defining it, so it must not
+        replace the function's definition (from the same file or elsewhere) with
+        one taking no arguments."""
+        symbol_type, nargs_min, nargs_max, _hints = self._arity(
+            '(defmacro my-macro (a &rest body) nil)\n'
+            '(defadvice my-macro (around my-advice activate) ad-do-it)\n')
+        self.assertEqual(symbol_type, 'macro')
+        self.assertEqual(nargs_min, 1)
+        self.assertEqual(nargs_max, 'many')
+
+        # Definitions generated for a file advising a function from elsewhere
+        # would replace its definition for the files that load them.
+        self.assertNotIn('when', gen_defs('(defadvice when (around my-advice activate) ad-do-it)\n'))
+
 
 class CompareDeclareWithJSON(unittest.TestCase):
     """Validate that (declare (elisp-autofmt ...)) round-trips to the same hints as JSON."""

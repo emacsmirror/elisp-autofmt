@@ -300,10 +300,11 @@ def parse_local_defs(defs: FmtDefs, node_parent: NdSexp) -> None:
         node = node_parent.nodes_only_code[0]
         if isinstance(node, NdSymbol):
             symbol_type = None
+            # NOTE: `defadvice` isn't included, it advises a function without defining one,
+            # a definition would replace the function's own (from this file or elsewhere).
             if node.data in {
                     'defsubst',
                     'defun',
-                    'defadvice',
                     'iter-defun',
             }:
                 symbol_type = 'func'
@@ -347,9 +348,7 @@ def parse_local_defs(defs: FmtDefs, node_parent: NdSexp) -> None:
                             break
                     else:
                         # Only required arguments, take them all.
-                        # Not for `defadvice`, where these are properties of the advice.
-                        if node.data != 'defadvice':
-                            arg_index_min = arg_index_max = len(node_args.nodes_only_code)
+                        arg_index_min = arg_index_max = len(node_args.nodes_only_code)
 
                     if node.data in {'defun', 'defmacro'}:
                         if len(node_parent.nodes_only_code) >= 4:
