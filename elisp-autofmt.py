@@ -3128,7 +3128,9 @@ def parse_file(fh: TextIO) -> tuple[str, NdSexp]:
                 node = sexp_ctx.pop()
                 if node.brackets[0] != '(':
                     raise FmtException(
-                        'closing bracket "{:s}" line {:d}, unmatched bracket types, expected ")"'.format(c, line)
+                        'closing bracket "{:s}" line {:d}, unmatched bracket types, expected "{:s}"'.format(
+                            c, line, node.brackets[1],
+                        )
                     )
                 if node.original_lines[1] != line:
                     node.original_lines = node.original_lines[0], line
@@ -3141,7 +3143,9 @@ def parse_file(fh: TextIO) -> tuple[str, NdSexp]:
                 node = sexp_ctx.pop()
                 if node.brackets[0] != '[':
                     raise FmtException(
-                        'closing bracket "{:s}" line {:d}, unmatched bracket types, expected "]"'.format(c, line)
+                        'closing bracket "{:s}" line {:d}, unmatched bracket types, expected "{:s}"'.format(
+                            c, line, node.brackets[1],
+                        )
                     )
                 if node.original_lines[1] != line:
                     node.original_lines = node.original_lines[0], line

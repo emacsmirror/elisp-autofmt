@@ -272,7 +272,7 @@ class CompareFormatExpectError(ELispAutoFormat):
             code_expect="(]\n",
             stderr_expect=(
                 b'elisp-autofmt: error code 1, output\n'
-                b'Error: closing bracket "]" line 0, unmatched bracket types, expected "]"\n'
+                b'Error: closing bracket "]" line 0, unmatched bracket types, expected ")"\n'
                 b'\n'
             ),
         )
@@ -283,7 +283,7 @@ class CompareFormatExpectError(ELispAutoFormat):
             code_expect="[)\n",
             stderr_expect=(
                 b'elisp-autofmt: error code 1, output\n'
-                b'Error: closing bracket ")" line 0, unmatched bracket types, expected ")"\n'
+                b'Error: closing bracket ")" line 0, unmatched bracket types, expected "]"\n'
                 b'\n'
             ),
         )
