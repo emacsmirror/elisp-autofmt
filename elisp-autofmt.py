@@ -2341,8 +2341,7 @@ def fmt_solver_fill_column_unwrap_aggressive(
                 return True
 
             # Restore the initial state.
-            # TODO: Python 3.10 `strict=True`.
-            for node, state in zip(nodes_recursive, states_recursive_curr):
+            for node, state in zip(nodes_recursive, states_recursive_curr, strict=True):
                 node.newline_state_set(state)
 
     return False
