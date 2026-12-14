@@ -667,6 +667,20 @@ class QuotedLists(unittest.TestCase):
         """``#'`` quotes a function, it doesn't make a list data."""
         self._assert_call_layout("(foo #'" + self._CALL + ')\n', self._CALL_AS_CODE)
 
+    def test_quoted_hash(self) -> None:
+        """Quoting applies through a prefix that contains a hash, so the list is data."""
+        for prefix in ("'#s", "'#1=", "'#'"):
+            self._assert_call_layout('(foo ' + prefix + self._CALL + ')\n', self._CALL_AS_DATA)
+
+    def test_last_quote_is_used(self) -> None:
+        """The quote closest to the list decides if it's data when there are multiple."""
+        for prefix, layout in (
+                (",'", self._CALL_AS_DATA),
+                ("',", self._CALL_AS_CODE),
+                (",#'", self._CALL_AS_CODE),
+        ):
+            self._assert_call_layout('(foo `' + prefix + self._CALL + ')\n', layout)
+
     def test_code(self) -> None:
         """Quoted text that looks like code is still data, the definitions of the
         functions, macros & special forms in it must not impact its layout."""
@@ -695,6 +709,219 @@ class QuotedLists(unittest.TestCase):
         so it must be formatted as code."""
         for prefix in (',', ',@'):
             self._assert_call_layout("(foo `(b '(a " + prefix + self._CALL + ')))\n', self._CALL_AS_CODE)
+
+
+class SymbolPrefix(unittest.TestCase):
+    """Some symbols are a prefix of the list or string after them (quotes, ``#s``, ``#&3`` .. etc).
+    Emacs fails to read some of these when they're separated, however symbols which are separate
+    arguments must not be connected."""
+
+    # Each of these must be kept exactly as it is.
+    _LISTS = (
+        "(a '(b) c)",
+        "(a #'(lambda (b) c) d)",
+        '(a `(b ,(c) d) e)',
+        "(a '[b] c)",
+        '(a #s(b c) d)',
+        "(a '#s(b c) d)",
+        '(a `(b ,#s(c d) ,@#s(e f)) g)',
+        '(a #("b" 0 1 (c d)) e)',
+        "(a '#(\"b\" 0 1 (c d)) e)",
+        '(a #[(b) "c" [] 1] d)',
+        "(a '#[(b) \"c\" [] 1] d)",
+        '(a #1=(b) #1#)',
+        '(a #1=[b] #1#)',
+        "(a #1='(b) #1#)",
+        "(a '#1=#s(b c) '#1#)",
+    )
+    _STRINGS = (
+        "(a '\"b\" c)",
+        '(a `(b ,"c" d) e)',
+        '(a #1="b" #1#)',
+        '(a #&3"b" c)',
+        "(a '#&3\"b\" c)",
+        '(a `(b ,#&3"c" ,@#&3"d") e)',
+        '(a #1=#&3"b" #1#)',
+        '#&3"b"',
+    )
+    _SEPARATE = (
+        '(logand #xff (ash a 8))',
+        '(logand #24r1k (ash a 8))',
+        "(a '#xff (b))",
+        '(a #b1 [b])',
+        '(a #o7 "b")',
+        '(a #:b (c))',
+        '(a #:b "c")',
+        '(a #1=b (c) #1#)',
+        '(a b (c))',
+        '(a "b" (c))',
+        "(a '\"b\" \"c\" (d))",
+    )
+
+    def _format(self, code: str, style: str, *extra_args: str) -> str:
+        # There is too little to format for multi-processing to be worthwhile.
+        stdout, stderr, returncode = CompareStdinStdout._run(
+            code, '--fmt-style', style, '--parallel-jobs=-1', *extra_args,
+        )
+        self.assertEqual(stderr, '')
+        self.assertEqual(returncode, 0)
+        return stdout
+
+    def _assert_format(self, code_data: list[tuple[str, str, str]], *extra_args: str) -> None:
+        """Format all items of ``code_data`` at once: ``(code, expect_fixed, expect_native)``."""
+        code, expect_fixed, expect_native = ('\n'.join(items) + '\n' for items in zip(*code_data, strict=True))
+        for style, code_expect in (('fixed', expect_fixed), ('native', expect_native)):
+            with self.subTest(style=style):
+                self.assertEqual(self._format(code, style, *extra_args), code_expect)
+                # Formatting the result must not change it.
+                self.assertEqual(self._format(code_expect, style, *extra_args), code_expect)
+
+    def test_unchanged(self) -> None:
+        """Connected symbols must stay connected & separate arguments must stay separate."""
+        self._assert_format([
+            (code, code, code) for code in (
+                *self._LISTS,
+                *self._STRINGS,
+                *self._SEPARATE,
+                # A char-table, not read by Emacs as it would need to be much longer.
+                '(a #^[b c] d)',
+                # Not part of Emacs's syntax, some macros use this.
+                '(a #foo(b (c)) d)',
+            )
+        ])
+
+    def test_wrapped_list(self) -> None:
+        """Wrapping must keep the prefix on the line of the list, only a quote may be
+        on its own line (for the fixed style)."""
+        self._assert_format(
+            [
+                (
+                    '(a ' + prefix + '(b c) d)',
+                    '(a\n  ' + prefix + '(b\n    c)\n  d)',
+                    '(a\n ' + prefix + '(b\n' + (' ' * (len(prefix) + 2)) + 'c)\n d)',
+                ) for prefix in ('#s', "'#s", ',#s', ',@#s', '#', "'#", '#1=', "'#1=#s", '#foo')
+            ],
+            '--fmt-fill-column=1',
+        )
+
+    def test_wrapped_string(self) -> None:
+        """Wrapping must keep the prefix on the line of the string."""
+        self._assert_format(
+            [
+                (
+                    '(a ' + prefix + string + ' d)',
+                    '(a\n  ' + prefix + string + '\n  d)',
+                    '(a\n ' + prefix + string + '\n d)',
+                )
+                for prefix in ("'", ',', '`', '#1=', '#&3', "'#&3", '#1=#&3')
+                for string in ('"b"', '"b\nc"', '"\nb"', '""')
+            ],
+            '--fmt-fill-column=1',
+        )
+
+    def test_separate_quote(self) -> None:
+        """A quote always applies to what follows it, so white-space after it is removed."""
+        self._assert_format([
+            ('(a ' + quote + space + text + ' c)', '(a ' + quote + text + ' c)', '(a ' + quote + text + ' c)')
+            for quote in ("'", '`', ',', "#'")
+            for space in (' ', '\n', ' \n  ')
+            for text in ('(b)', '"b"')
+        ])
+
+    def test_comment_after_quote(self) -> None:
+        """A quote can't be connected with text after a comment."""
+        self._assert_format([
+            (
+                "(a ' ; Comment.\n " + text + ')',
+                "(a\n  ' ; Comment.\n  " + text + ')',
+                "(a\n ' ; Comment.\n " + text + ')',
+            ) for text in ('(b)', '"b"')
+        ])
+
+    def test_not_a_prefix(self) -> None:
+        """What follows these is a separate argument, even when nothing separates them."""
+        self._assert_format([
+            (code, code_expect, code_expect) for code, code_expect in (
+                # A string with a prefix.
+                ('(#&3"a"(b))', '(#&3"a" (b))'),
+                ('(a #&3"b"#&3"c")', '(a #&3"b" #&3"c")'),
+                ('#&3"a"(b)', '#&3"a"\n(b)'),
+                # Symbols.
+                ('(a b(c))', '(a b (c))'),
+                ('(a b"c")', '(a b "c")'),
+                ("(a 'b(c))", "(a 'b (c))"),
+                ("(a #'b(c))", "(a #'b (c))"),
+                ('(a ?b(c))', '(a ?b (c))'),
+            )
+        ])
+
+    def test_string_prefix_width(self) -> None:
+        """The prefix of a string counts towards the fill-column."""
+        code = '(aaa #&3"b")'
+        self._assert_format([(code, code, code)], '--fmt-fill-column={:d}'.format(len(code)))
+        self._assert_format(
+            [(code, '(aaa\n  #&3"b")', '(aaa\n #&3"b")')],
+            '--fmt-fill-column={:d}'.format(len(code) - 1),
+        )
+
+    def test_string_prefix_column(self) -> None:
+        """The lines of a list that isn't formatted are aligned with its opening bracket,
+        taking the prefix of a string before it into account."""
+        self.assertEqual(
+            self._format('\'(a #&3"b" (c\nd))\n', 'native', '--fmt-quoted=0'),
+            '\'(a #&3"b" (c\n'
+            '            d))\n',
+        )
+
+    def test_unformatted_quoted(self) -> None:
+        """A quoted list isn't formatted with ``--fmt-quoted=0``,
+        this must include lists where the prefix doesn't end with the quote."""
+        for prefix in ("'", "'#s"):
+            self.assertEqual(
+                self._format('(a ' + prefix + '(b\nc d))\n', 'native', '--fmt-quoted=0'),
+                '(a\n ' + prefix + '(b\n' + (' ' * (len(prefix) + 2)) + 'c d))\n',
+            )
+
+    def test_read_by_emacs(self) -> None:
+        """Emacs must read the same data from the code before & after formatting it."""
+        code = '\n'.join((*self._LISTS, *self._STRINGS, *self._SEPARATE)) + '\n'
+        code_all = [code]
+        for style in ('fixed', 'native'):
+            for extra_args in (
+                    # Use multi-processing here so it's tested too.
+                    ('--fmt-fill-column=80', '--parallel-jobs=2'),
+                    ('--fmt-fill-column=1',),
+                    ('--fmt-fill-column=1', '--fmt-quoted=0'),
+            ):
+                code_all.append(self._format(code, style, *extra_args))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            filepaths = [os.path.join(temp_dir, '{:d}.el'.format(i)) for i in range(len(code_all))]
+            for filepath, code in zip(filepaths, code_all, strict=True):
+                with open(filepath, 'w', encoding='utf-8') as fh:
+                    fh.write(code)
+
+            # Write a line for each file, it's an error if any of them can't be read.
+            proc = subprocess.run(
+                (
+                    EMACS_BIN, '-Q', '--batch', '--eval',
+                    '(dolist (filepath command-line-args-left)'
+                    ' (with-temp-buffer'
+                    '  (insert-file-contents filepath)'
+                    '  (let ((print-circle t) (print-escape-newlines t) (result nil))'
+                    '   (while (progn (skip-chars-forward " \\n") (null (eobp)))'
+                    '    (push (read (current-buffer)) result))'
+                    '   (princ (format "%S\\n" (nreverse result))))))',
+                    *filepaths,
+                ),
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result_source, *result_formatted = proc.stdout.splitlines()
+        self.assertEqual(len(result_formatted), len(code_all) - 1)
+        for result in result_formatted:
+            self.assertEqual(result, result_source)
 
 
 class CompareFileInPlace(unittest.TestCase):

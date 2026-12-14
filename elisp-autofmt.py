@@ -76,17 +76,25 @@ def is_hash_prefix_special_case(text: str) -> bool:
     '''
     Return true if the hash should be connected to the following text.
     '''
+    # Skip quotes as the hash may be quoted (`'#s(..)` for e.g.).
+    text = text.replace(',@', ',').lstrip(',`\'')
     return (
         text.startswith('#') and
         (not text.startswith('#\''))
     )
 
 
-def is_prefix_symbol(text: str) -> bool:
+def is_prefix_symbol(text: str, is_connected: bool) -> bool:
     '''
-    Return true when ``text`` should be absorbed as a prefix of a following S-expression.
+    Return true when ``text`` should be absorbed as a prefix of a following S-expression or string.
+    Where ``is_connected`` is true when nothing separates them.
     '''
-    return (not text.lstrip('#,`\'')) or is_hash_prefix_special_case(text)
+    # Quotes are always a prefix, even when they're separated from the text they quote.
+    if not text.lstrip('#,`\''):
+        return True
+    # A hash is only a prefix when it's connected: `#s(..)`, `#1=(..)` or `#&3"..."` for e.g.
+    # Otherwise it's the start of a separate argument, `(logand #xff (ash x 8))` for e.g.
+    return is_connected and is_hash_prefix_special_case(text)
 
 
 # ------------------------------------------------------------------------------
@@ -695,9 +703,10 @@ def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp, is_quoted: bool =
 
     # A quoted list (and the lists within it) is data, not a call.
     # Not for `#'` which quotes a function.
-    if node_parent.prefix.endswith('\'') and not node_parent.prefix.endswith('#\''):
+    prefix_quotes = node_parent.prefix.replace('#\'', '')
+    if prefix_quotes.rfind('\'') > prefix_quotes.rfind(','):
         is_quoted = True
-    elif ',' in node_parent.prefix:
+    elif ',' in prefix_quotes:
         # Un-quoted within a back-quote, this is evaluated.
         is_quoted = False
 
@@ -1688,17 +1697,17 @@ class NdSexp(Node):
         '''
         Perform final operations after parsing.
         '''
-        # Connect: ' (  to '(
+        # Connect: ' (  to '(  and: ' "  to '"
         if len(self.nodes) > 1:
             has_merge_prefix = False
             # The first check compares with its parent, but it's a NOOP.
             # As we need the types to be different anyway.
             node_prev: Node = self
             for node in self.nodes:
-                if isinstance(node, NdSexp):
+                if isinstance(node, (NdSexp, NdString)):
                     if isinstance(node_prev, NdSymbol):
                         # Some macros use `#foo(a(b(c)))` which need to be connected.
-                        if is_prefix_symbol(node_prev.data):
+                        if is_prefix_symbol(node_prev.data, node_prev.is_connected):
                             node.prefix = node_prev.data
                             # Mark for removal.
                             node_prev.data = ''
@@ -2938,15 +2947,18 @@ class NdString(Node):
     A string literal.
     '''
     __slots__ = (
+        'prefix',
         'data',
         'lines',
     )
 
+    prefix: str
     data: str
     lines: int
 
     def __init__(self, lines: tuple[int, int], data: str):
         self.original_lines = lines
+        self.prefix = ''
         self.data = data
         # self.lines = self.data.count('\n')
 
@@ -2954,9 +2966,10 @@ class NdString(Node):
         self.lines = lines[1] - lines[0]
 
     def __repr__(self) -> str:
-        return '{:s}({:s} \'{:s}\')'.format(
+        return '{:s}({:s} prefix=\'{:s}\' \'{:s}\')'.format(
             self.__class__.__name__,
             Node.__repr__(self),
+            self.prefix,
             self.data,
         )
 
@@ -2974,6 +2987,9 @@ class NdString(Node):
             *,
             test: bool = False,
     ) -> None:
+        if self.prefix:
+            write_fn(self.prefix)
+            ctx.column += len(self.prefix)
         write_fn('"')
         write_fn(self.data)
         write_fn('"')
@@ -2994,13 +3010,17 @@ class NdSymbol(Node):
     '''
     __slots__ = (
         'data',
+        'is_connected',
     )
 
     data: str
+    # True when an S-expression or string directly follows this symbol.
+    is_connected: bool
 
-    def __init__(self, line: int, data: str):
+    def __init__(self, line: int, data: str, is_connected: bool):
         self.original_lines = line, line
         self.data = data
+        self.is_connected = is_connected
 
     def __repr__(self) -> str:
         return '{:s}({:s} data=\'{:s}\')'.format(
@@ -3255,7 +3275,7 @@ def parse_file(fh: TextIO) -> tuple[str, NdSexp]:
                             text = text + c_peek
                             c_peek = None
 
-                sexp_ctx[sexp_level].nodes.append(NdSymbol(line, text))
+                sexp_ctx[sexp_level].nodes.append(NdSymbol(line, text, c_peek in {'(', '[', '"'}))
                 del is_slash
                 line_has_contents = True
 
