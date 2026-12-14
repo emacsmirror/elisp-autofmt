@@ -3,6 +3,7 @@
 
 import shutil
 import subprocess
+import sys
 import unittest
 import tempfile
 
@@ -1007,7 +1008,6 @@ class FailedGenerationNotRetried(unittest.TestCase):
         if os.name != 'posix':
             self.skipTest('needs a POSIX shell')
         import json
-        import sys
 
         with tempfile.TemporaryDirectory() as temp_dir:
             if TEMP_LOCAL:
@@ -1104,7 +1104,6 @@ exec {python:s} "$@"
         """A successful generation's ``stderr`` must not be labeled an error."""
         if os.name != 'posix':
             self.skipTest('needs a POSIX shell')
-        import sys
 
         with tempfile.TemporaryDirectory() as temp_dir:
             if TEMP_LOCAL:
@@ -1966,5 +1965,6 @@ def global_teardown(_data: Any) -> None:
 
 if __name__ == '__main__':
     data = global_setup()
-    unittest.main(exit=False)
+    program = unittest.main(exit=False)
     global_teardown(data)
+    sys.exit(0 if program.result.wasSuccessful() else 1)

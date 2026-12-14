@@ -3,6 +3,7 @@
 
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -115,4 +116,5 @@ class MyFullCompareFormat(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main(exit=False)
+    program = unittest.main(exit=False)
+    sys.exit(0 if program.result.wasSuccessful() else 1)
