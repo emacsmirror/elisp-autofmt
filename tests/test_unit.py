@@ -721,6 +721,8 @@ class SymbolPrefix(unittest.TestCase):
         "(a '(b) c)",
         "(a #'(lambda (b) c) d)",
         '(a `(b ,(c) d) e)',
+        '(a `(b ,@(c) d) e)',
+        "(a `(b ',@(c) d) e)",
         "(a '[b] c)",
         '(a #s(b c) d)',
         "(a '#s(b c) d)",
@@ -737,6 +739,7 @@ class SymbolPrefix(unittest.TestCase):
     _STRINGS = (
         "(a '\"b\" c)",
         '(a `(b ,"c" d) e)',
+        '(a `(b ,@"c" d) e)',
         '(a #1="b" #1#)',
         '(a #&3"b" c)',
         "(a '#&3\"b\" c)",
@@ -754,6 +757,9 @@ class SymbolPrefix(unittest.TestCase):
         '(a #:b "c")',
         '(a #1=b (c) #1#)',
         '(a b (c))',
+        '(a @ (b))',
+        "(a '@ (b))",
+        '(a @ "b")',
         '(a "b" (c))',
         "(a '\"b\" \"c\" (d))",
     )
@@ -790,6 +796,19 @@ class SymbolPrefix(unittest.TestCase):
             )
         ])
 
+    def test_wrapped_quoted_list(self) -> None:
+        """Wrapping must keep the quote with the list, on the line above for the fixed style."""
+        self._assert_format(
+            [
+                (
+                    '(a ' + quote + '(b c) d)',
+                    '(a\n  ' + quote + '\n  (b\n    c)\n  d)',
+                    '(a\n ' + quote + '(b\n' + (' ' * (len(quote) + 2)) + 'c)\n d)',
+                ) for quote in ("'", '`', ',', ',@', "#'", "',@")
+            ],
+            '--fmt-fill-column=1',
+        )
+
     def test_wrapped_list(self) -> None:
         """Wrapping must keep the prefix on the line of the list, only a quote may be
         on its own line (for the fixed style)."""
@@ -813,7 +832,7 @@ class SymbolPrefix(unittest.TestCase):
                     '(a\n  ' + prefix + string + '\n  d)',
                     '(a\n ' + prefix + string + '\n d)',
                 )
-                for prefix in ("'", ',', '`', '#1=', '#&3', "'#&3", '#1=#&3')
+                for prefix in ("'", ',', ',@', '`', '#1=', '#&3', "'#&3", '#1=#&3')
                 for string in ('"b"', '"b\nc"', '"\nb"', '""')
             ],
             '--fmt-fill-column=1',
@@ -823,7 +842,7 @@ class SymbolPrefix(unittest.TestCase):
         """A quote always applies to what follows it, so white-space after it is removed."""
         self._assert_format([
             ('(a ' + quote + space + text + ' c)', '(a ' + quote + text + ' c)', '(a ' + quote + text + ' c)')
-            for quote in ("'", '`', ',', "#'")
+            for quote in ("'", '`', ',', ',@', "#'")
             for space in (' ', '\n', ' \n  ')
             for text in ('(b)', '"b"')
         ])
@@ -852,6 +871,8 @@ class SymbolPrefix(unittest.TestCase):
                 ("(a 'b(c))", "(a 'b (c))"),
                 ("(a #'b(c))", "(a #'b (c))"),
                 ('(a ?b(c))', '(a ?b (c))'),
+                ('(a @(b))', '(a @ (b))'),
+                ('(a @"b")', '(a @ "b")'),
             )
         ])
 

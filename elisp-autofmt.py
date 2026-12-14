@@ -90,7 +90,7 @@ def is_prefix_symbol(text: str, is_connected: bool) -> bool:
     Where ``is_connected`` is true when nothing separates them.
     '''
     # Quotes are always a prefix, even when they're separated from the text they quote.
-    if not text.lstrip('#,`\''):
+    if not text.replace(',@', ',').lstrip('#,`\''):
         return True
     # A hash is only a prefix when it's connected: `#s(..)`, `#1=(..)` or `#&3"..."` for e.g.
     # Otherwise it's the start of a separate argument, `(logand #xff (ash x 8))` for e.g.
@@ -821,16 +821,12 @@ def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp, is_quoted: bool =
             node_parent.wrap_locked = True
             apply_rules_recursive_locked(node_parent)
     else:
-        node_prev: Node | None = None
         for node in node_parent.nodes_only_code:
             if isinstance(node, NdSexp):
-                # Unlike `,`, a splice `,@` isn't in the prefix, it's the symbol before the list.
-                is_spliced = isinstance(node_prev, NdSymbol) and node_prev.data.endswith(',@')
-                apply_rules_recursive(cfg, node, is_quoted and not is_spliced)
+                apply_rules_recursive(cfg, node, is_quoted)
             if not use_native:
                 if node.force_newline:
                     node_parent.force_newline = True
-            node_prev = node
 
     if not use_native:
         node_parent.flush_newlines_from_nodes()
