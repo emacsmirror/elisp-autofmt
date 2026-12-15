@@ -1693,7 +1693,7 @@ class NdSexp(Node):
             has_merge_prefix = False
             # The first check compares with its parent, but it's a NOOP.
             # As we need the types to be different anyway.
-            node_prev = self
+            node_prev: Node = self
             for node in self.nodes:
                 if isinstance(node, NdSexp):
                     if isinstance(node_prev, NdSymbol):
