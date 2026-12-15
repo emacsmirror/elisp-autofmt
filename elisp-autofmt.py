@@ -647,6 +647,7 @@ def _apply_hint_props(
             node.hints['is_data'] = True
 
         if (group_val := props.get('group')) is not None:
+            # NOTE: an invalid group isn't handled, see `apply_rules_recursive`.
             assert isinstance(group_val, list) and len(group_val) == 2
             group_beg, group_len = group_val
             assert isinstance(group_beg, int)
@@ -775,6 +776,10 @@ def apply_rules_recursive(cfg: FmtConfig, node_parent: NdSexp, is_quoted: bool =
                             node_parent.index_wrap_hint = min(node_parent.index_wrap_hint, hint_docstring)
 
                     if (hint_group := hints.get('group')) is not None:
+                        # NOTE: an invalid group (not two integers, starting before the first node
+                        # or with fewer than one node) can fail an assert or divide by zero.
+                        # In practice this only happens with hand written hints, since the input is invalid,
+                        # don't attempt to handle it.
                         assert isinstance(hint_group, list) and len(hint_group) == 2
                         group_beg, group_len = hint_group
                         assert isinstance(group_beg, int)
